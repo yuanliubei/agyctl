@@ -34,7 +34,8 @@ make bridge-install
 | `agyctl use <alias\|email> [--no-reload]` | 直接切换默认账号并热重载 Paseo 中空闲的 Antigravity 会话（不打断运行中回合） |
 | `agyctl best [-s reset\|reset-5h\|most\|weekly]` | 基于本地缓存推荐最优账号（默认 `reset` 优先最快**周重置**的可用账号；支持 `reset-5h`、`most`、`weekly`） |
 | `agyctl use --best [-s reset\|reset-5h\|most\|weekly]` | 按指定策略推荐并确认切换（零网络请求） |
-| `agyctl quota [alias\|--all] [--refresh]` | 查看指定或全部账号的 5h/每周额度与下次重置时间（默认读缓存，`--refresh` 实时拉取） |
+| `agyctl quota [alias\|--all]` | 纯读本地缓存查看 5h/每周额度与精确重置时间（零网络请求） |
+| `agyctl refresh [alias...] [--all] [--dry-run]` | 独立安全刷新命令：默认只刷当前账号，`--all` 随机序串行 + 3~7s 退避 + 5 分钟单号冷却 + 连续异常自动熔断 |
 | `agyctl exec <alias> -- <cmd...>` | 不改全局默认账号，仅本次命令临时借用指定账号运行 |
 | `agyctl rm <alias> [--no-logout]` | 删除账号（先检 Paseo 运行中会话占用，默认先执行官方 `agy logout`） |
 | `agyctl doctor [--check-login]` | 体检 `agy` 环境、隔离凭证完整性、Keychain 状态与 Paseo 桥接连通性 |

@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math"
-	"math/rand/v2"
 	"os"
 	"text/tabwriter"
 	"time"
@@ -35,7 +33,7 @@ func newQuotaCmd(app *App) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "quota [alias|email]",
-		Short: "查看指定或全部账号的 5 小时/每周额度与下次重置时间（默认读缓存，--refresh 走官方 agy usage）",
+		Short: "查看指定或全部账号的 5 小时/每周额度缓存（实时刷新请用 `agyctl refresh`）",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			st, err := app.Store.Load()
@@ -61,7 +59,6 @@ func newQuotaCmd(app *App) *cobra.Command {
 			default:
 				acc := store.FindByID(st, st.ActiveAccountID)
 				if acc == nil {
-					// 若未激活默认账号，则展示全部缓存（不自动刷新）。
 					for i := range st.Accounts {
 						targets = append(targets, &st.Accounts[i])
 					}
@@ -70,83 +67,28 @@ func newQuotaCmd(app *App) *cobra.Command {
 				}
 			}
 
-			cooldown := time.Duration(st.Settings.QuotaCooldownMinutes) * time.Minute
 			results := make([]quotaOutputRow, 0, len(targets))
-			dirty := false
-
 			if refresh {
-				runner, err := app.Runner()
-				if err != nil {
-					return err
+				refreshed, rErr := executeSafeRefresh(cmd.Context(), app, st, targets, refreshOptions{
+					Force: force,
+					Quiet: app.JSONOutput,
+				})
+				if rErr != nil {
+					return rErr
 				}
-				queriedCount := 0
-				for idx, acc := range targets {
+				for _, item := range refreshed {
 					row := quotaOutputRow{
-						Alias:       acc.Alias,
-						Email:       acc.Email,
-						Plan:        acc.Plan,
-						Active:      acc.ID == st.ActiveAccountID,
-						LastQuotaAt: acc.LastQuotaAt,
-						Quota:       acc.Quota,
+						Alias:       item.Alias,
+						Email:       item.Email,
+						Plan:        item.Plan,
+						Active:      item.Active,
+						LastQuotaAt: item.LastQuotaAt,
+						Quota:       item.Quota,
+						Refreshed:   item.Status == "refreshed",
 					}
-					if !acc.SignedIn {
-						row.Error = "账号未登录"
-						results = append(results, row)
-						continue
+					if item.Status == "error" || item.Status == "aborted" {
+						row.Error = item.Note
 					}
-					// 单账号冷却护栏，防止短时间反复刷接口。
-					if !force && acc.LastQuotaAt != nil && time.Since(*acc.LastQuotaAt) < cooldown {
-						remain := cooldown - time.Since(*acc.LastQuotaAt)
-						if !app.JSONOutput {
-							fmt.Fprintf(os.Stderr, "[%s] 命中冷却缓存（距上次查询不足 %d 分钟，还需 %ds；加 --force 可强制刷新）\n",
-								acc.Alias, st.Settings.QuotaCooldownMinutes, int(remain.Seconds()))
-						}
-						results = append(results, row)
-						continue
-					}
-					// 多账号刷新严格串行 + 2~5s 随机间隔，杜绝并发齐射。
-					if queriedCount > 0 {
-						jitter := time.Duration(2000+rand.IntN(3000)) * time.Millisecond
-						if !app.JSONOutput {
-							fmt.Fprintf(os.Stderr, "串行退避 %.1fs 后查询下一个账号 (%d/%d)...\n", jitter.Seconds(), idx+1, len(targets))
-						}
-						select {
-						case <-cmd.Context().Done():
-							return cmd.Context().Err()
-						case <-time.After(jitter):
-						}
-					}
-
-					profileHome := app.Store.ProfileHome(acc.ID)
-					if err := app.Profile.Ensure(profileHome); err != nil {
-						row.Error = fmt.Sprintf("同步隔离目录失败: %v", err)
-						results = append(results, row)
-						continue
-					}
-					if !app.JSONOutput {
-						fmt.Fprintf(os.Stderr, "正在通过官方 `agy usage --json` 查询 %s...\n", acc.Alias)
-					}
-					qCtx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
-					snap, plan, qErr := runner.Usage(qCtx, profileHome)
-					cancel()
-					queriedCount++
-					if qErr != nil {
-						row.Error = qErr.Error()
-						results = append(results, row)
-						continue
-					}
-					now := snap.FetchedAt
-					acc.Quota = snap
-					acc.LastQuotaAt = &now
-					acc.UpdatedAt = now
-					if plan != "" && plan != "Unknown" {
-						acc.Plan = plan
-					}
-					row.Plan = acc.Plan
-					row.LastQuotaAt = acc.LastQuotaAt
-					row.Quota = acc.Quota
-					row.Refreshed = true
-					dirty = true
 					results = append(results, row)
 				}
 			} else {
@@ -159,12 +101,6 @@ func newQuotaCmd(app *App) *cobra.Command {
 						LastQuotaAt: acc.LastQuotaAt,
 						Quota:       acc.Quota,
 					})
-				}
-			}
-
-			if dirty {
-				if err := app.Store.Save(st); err != nil {
-					return err
 				}
 			}
 
@@ -192,7 +128,7 @@ func newQuotaCmd(app *App) *cobra.Command {
 					continue
 				}
 				if r.Quota == nil {
-					fmt.Println("  尚无额度缓存，运行 `agyctl quota " + r.Alias + " --refresh` 查询。")
+					fmt.Println("  尚无额度缓存，运行 `agyctl refresh " + r.Alias + "` 刷新。")
 					continue
 				}
 				if r.Quota.IsShared {
@@ -234,8 +170,8 @@ func newQuotaCmd(app *App) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&all, "all", false, "查询全部账号的额度")
-	cmd.Flags().BoolVar(&refresh, "refresh", false, "实时调用官方 agy usage --json 刷新（默认仅读本地缓存）")
-	cmd.Flags().BoolVar(&force, "force", false, "忽略单账号 5 分钟查询冷却限制")
+	cmd.Flags().BoolVar(&all, "all", false, "查看全部账号的额度缓存")
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "兼容开关：调用与 `agyctl refresh` 相同的安全刷新逻辑")
+	cmd.Flags().BoolVar(&force, "force", false, "配合 --refresh 忽略单账号 5 分钟冷却限制")
 	return cmd
 }
