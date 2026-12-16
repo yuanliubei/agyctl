@@ -74,6 +74,7 @@ func DefaultSettings() Settings {
 		QuotaCooldownMinutes:    5,
 		SwitchWarnWindowMinutes: 10,
 		SwitchWarnThreshold:     2,
+		BestStrategy:            StrategyReset,
 	}
 }
 
@@ -108,6 +109,9 @@ func (s *Store) Load() (*State, error) {
 	}
 	if st.Settings.SwitchWarnThreshold <= 0 {
 		st.Settings.SwitchWarnThreshold = 2
+	}
+	if st.Settings.BestStrategy == "" {
+		st.Settings.BestStrategy = StrategyReset
 	}
 	return &st, nil
 }
@@ -407,9 +411,37 @@ func RemoveAccount(st *State, id string) (*Account, error) {
 	return &removed, nil
 }
 
-// RankBestAccounts 仅基于本地缓存额度排序推荐最优账号（绝不发起网络请求）。
-// 排序原则：已登录 > 非零 5h 余量优先 > 5h 余量更高 > 7d 余量更高 > 下次重置更快。
+// ParseBestStrategy 解析并校验选号策略名称，空字符串回退默认策略（reset）。
+func ParseBestStrategy(raw string, fallback BestStrategy) (BestStrategy, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		if fallback != "" {
+			return fallback, nil
+		}
+		return StrategyReset, nil
+	}
+	switch BestStrategy(s) {
+	case StrategyReset, StrategyMost, StrategyWeekly:
+		return BestStrategy(s), nil
+	default:
+		return "", fmt.Errorf("不支持的选号策略 %q，可选值: reset（默认，快重置优先）、most（最充裕优先）、weekly（每周余量拉平）", raw)
+	}
+}
+
+// RankBestAccounts 使用状态默认策略（默认 reset）按本地缓存排序推荐账号。
 func RankBestAccounts(st *State, now time.Time) []BestCandidate {
+	strat := st.Settings.BestStrategy
+	if strat == "" {
+		strat = StrategyReset
+	}
+	return RankBestAccountsWithStrategy(st, strat, now)
+}
+
+// RankBestAccountsWithStrategy 仅基于本地缓存额度按指定策略排序推荐账号（绝不发起网络请求）。
+func RankBestAccountsWithStrategy(st *State, strategy BestStrategy, now time.Time) []BestCandidate {
+	if strategy == "" {
+		strategy = StrategyReset
+	}
 	candidates := make([]BestCandidate, 0, len(st.Accounts))
 	for _, acc := range st.Accounts {
 		if !acc.SignedIn {
@@ -418,15 +450,21 @@ func RankBestAccounts(st *State, now time.Time) []BestCandidate {
 		fiveH, weekly, isShared := acc.PrimaryBuckets()
 		c := BestCandidate{
 			Account:     acc,
+			Strategy:    strategy,
 			FiveHourPct: -1,
 			WeeklyPct:   -1,
 			IsActive:    acc.ID == st.ActiveAccountID,
 		}
 		switch {
 		case isShared:
-			// Workspace Team / PAYG 无 5h 消费者限额，默认给高基础分。
-			c.Score = 900
-			c.Reason = "共享/企业额度（无 5h 限额）"
+			if strategy == StrategyReset {
+				// reset 策略下，优先把正在倒计时的个人号用完，再考虑无 5h 倒计时的共享号。
+				c.Score = 300
+				c.Reason = "共享/企业额度（无倒计时窗口）"
+			} else {
+				c.Score = 900
+				c.Reason = "共享/企业额度（无 5h 限额）"
+			}
 		case fiveH != nil || weekly != nil:
 			f5 := 1.0
 			if fiveH != nil {
@@ -438,13 +476,22 @@ func RankBestAccounts(st *State, now time.Time) []BestCandidate {
 				f7 = clamp01(weekly.RemainingFraction)
 				c.WeeklyPct = fractionToPct(f7)
 			}
-			// 5h 耗尽或 7d 耗尽显著降权；两者皆有余量时以 5h 为主、7d 为辅。
-			if (fiveH != nil && f5 <= 0.001) || (weekly != nil && f7 <= 0.001) {
+			exhausted := (fiveH != nil && f5 <= 0.001) || (weekly != nil && f7 <= 0.001)
+			if exhausted {
 				c.Score = 10 + soonestResetBonus(fiveH, weekly, now)
 				c.Reason = "缓存显示额度已耗尽"
-			} else {
+				break
+			}
+
+			switch strategy {
+			case StrategyReset:
+				c.Score, c.Reason = scoreBySoonestReset(fiveH, weekly, f5, f7, c.FiveHourPct, c.WeeklyPct, now)
+			case StrategyWeekly:
+				c.Score = 100 + f7*700 + f5*200 + soonestResetBonus(fiveH, weekly, now)
+				c.Reason = fmt.Sprintf("周余量优先: 7d %d%% / 5h %d%%", maxInt(c.WeeklyPct, 0), maxInt(c.FiveHourPct, 0))
+			default: // StrategyMost
 				c.Score = 100 + f5*600 + f7*300 + soonestResetBonus(fiveH, weekly, now)
-				c.Reason = fmt.Sprintf("缓存 5h %d%% / 7d %d%%", maxInt(c.FiveHourPct, 0), maxInt(c.WeeklyPct, 0))
+				c.Reason = fmt.Sprintf("最充裕优先: 5h %d%% / 7d %d%%", maxInt(c.FiveHourPct, 0), maxInt(c.WeeklyPct, 0))
 			}
 		default:
 			c.Score = 50
@@ -460,6 +507,80 @@ func RankBestAccounts(st *State, now time.Time) []BestCandidate {
 		return candidates[i].Account.Alias < candidates[j].Account.Alias
 	})
 	return candidates
+}
+
+// scoreBySoonestReset 实现“优先使用即将重置且仍有余量的账号”：
+// 1) 正在未来 5h 倒计时中的账号排最前，剩余时间越短分越高（余量仅作同时间微调）；
+// 2) 仅 7d 在倒计时中的账号次之；
+// 3) 未触发倒计时（通常满血 100% 无 reset_time）或重置时间已过缓存旧的账号排在后面，留着备用。
+func scoreBySoonestReset(fiveH, weekly *QuotaBucket, f5, f7 float64, pct5, pct7 int, now time.Time) (float64, string) {
+	// 优先取 5h 未来重置倒计时（以 5 小时窗口归一化，确保更快重置绝对优先）。
+	if d, ok := futureResetDuration(fiveH, now); ok {
+		hrs := d.Hours()
+		if hrs > 5 {
+			hrs = 5
+		}
+		// 基础 600 + 紧迫度 0~350（每早 1 小时高 70 分）+ 余量微调 0~3（仅在重置时间接近时区分）
+		score := 600 + 350*(1.0-hrs/5.0) + f5*2 + f7*1
+		return score, fmt.Sprintf("5h 约 %s 后重置（余 %d%% / 7d %d%%）", shortDuration(d), maxInt(pct5, 0), maxInt(pct7, 0))
+	}
+	if d, ok := futureResetDuration(weekly, now); ok {
+		hrs := d.Hours()
+		if hrs > 168 {
+			hrs = 168
+		}
+		score := 400 + 180*(1.0-hrs/168.0) + f5*2 + f7*1
+		return score, fmt.Sprintf("7d 约 %s 后重置（5h %d%% / 7d %d%%）", shortDuration(d), maxInt(pct5, 0), maxInt(pct7, 0))
+	}
+	// 无未来倒计时（满血尚未触发窗口，或缓存中的重置时间已过）排在倒计时账号之后。
+	score := 150 + f5*80 + f7*40
+	if hasPastReset(fiveH, now) || hasPastReset(weekly, now) {
+		return score, fmt.Sprintf("缓存重置点已过（建议刷新，5h %d%% / 7d %d%%）", maxInt(pct5, 0), maxInt(pct7, 0))
+	}
+	return score, fmt.Sprintf("尚未开始重置倒计时（5h %d%% / 7d %d%%）", maxInt(pct5, 0), maxInt(pct7, 0))
+}
+
+func futureResetDuration(b *QuotaBucket, now time.Time) (time.Duration, bool) {
+	if b == nil || strings.TrimSpace(b.ResetTime) == "" {
+		return 0, false
+	}
+	t, err := time.Parse(time.RFC3339, b.ResetTime)
+	if err != nil {
+		return 0, false
+	}
+	d := t.Sub(now)
+	if d <= 0 {
+		return 0, false
+	}
+	return d, true
+}
+
+func hasPastReset(b *QuotaBucket, now time.Time) bool {
+	if b == nil || strings.TrimSpace(b.ResetTime) == "" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, b.ResetTime)
+	if err != nil {
+		return false
+	}
+	return !t.After(now)
+}
+
+func shortDuration(d time.Duration) string {
+	if d.Hours() >= 24 {
+		days := int(d.Hours()) / 24
+		hrs := int(d.Hours()) % 24
+		return fmt.Sprintf("%dd%dh", days, hrs)
+	}
+	hrs := int(d.Hours())
+	mins := int(d.Minutes()) % 60
+	if hrs > 0 {
+		return fmt.Sprintf("%dh%dm", hrs, mins)
+	}
+	if mins < 1 {
+		return "<1m"
+	}
+	return fmt.Sprintf("%dm", mins)
 }
 
 func soonestResetBonus(fiveH, weekly *QuotaBucket, now time.Time) float64 {

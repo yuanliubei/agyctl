@@ -104,11 +104,24 @@ type SwitchEvent struct {
 	Reason  string    `json:"reason,omitempty"`
 }
 
+// BestStrategy 定义 `agyctl best` / `agyctl use --best` 的选号策略。
+type BestStrategy string
+
+const (
+	// StrategyReset 默认策略：在有余量的账号中优先选最快重置的号，避免重置前额度浪费。
+	StrategyReset BestStrategy = "reset"
+	// StrategyMost 最充裕优先：综合 5h 与 7d 余量（约 2:1）选最宽裕的号。
+	StrategyMost BestStrategy = "most"
+	// StrategyWeekly 每周余量优先：优先消耗 7d 剩余比例最高的号，拉平各账号周消耗。
+	StrategyWeekly BestStrategy = "weekly"
+)
+
 // Settings 保存工具的风控克制参数。
 type Settings struct {
-	QuotaCooldownMinutes    int `json:"quota_cooldown_minutes"`
-	SwitchWarnWindowMinutes int `json:"switch_warn_window_minutes"`
-	SwitchWarnThreshold     int `json:"switch_warn_threshold"`
+	QuotaCooldownMinutes    int          `json:"quota_cooldown_minutes"`
+	SwitchWarnWindowMinutes int          `json:"switch_warn_window_minutes"`
+	SwitchWarnThreshold     int          `json:"switch_warn_threshold"`
+	BestStrategy            BestStrategy `json:"best_strategy,omitempty"`
 }
 
 // State 是 ~/.config/agyctl/state.json 的完整持久化结构。
@@ -139,10 +152,11 @@ type ActivePointer struct {
 
 // BestCandidate 表示智能推荐排序后的单个候选账号。
 type BestCandidate struct {
-	Account     Account `json:"account"`
-	Score       float64 `json:"score"`
-	FiveHourPct int     `json:"five_hour_pct"`
-	WeeklyPct   int     `json:"weekly_pct"`
-	Reason      string  `json:"reason"`
-	IsActive    bool    `json:"is_active"`
+	Account     Account      `json:"account"`
+	Strategy    BestStrategy `json:"strategy"`
+	Score       float64      `json:"score"`
+	FiveHourPct int          `json:"five_hour_pct"`
+	WeeklyPct   int          `json:"weekly_pct"`
+	Reason      string       `json:"reason"`
+	IsActive    bool         `json:"is_active"`
 }

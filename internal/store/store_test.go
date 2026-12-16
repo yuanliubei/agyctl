@@ -95,9 +95,69 @@ func TestStoreSwitchHistoryAndActivePointer(t *testing.T) {
 		t.Fatalf("unexpected active pointer: %+v", ptr)
 	}
 
-	// 验证智能推荐排序：pro2 (100%/92%) 应排在 pro1 (88%/26%) 之前
-	ranked := RankBestAccounts(reloaded, base.Add(7*time.Minute))
-	if len(ranked) != 2 || ranked[0].Account.Alias != "pro2" {
-		t.Fatalf("expected pro2 ranked first, got %+v", ranked)
+	// 验证默认策略（reset）：pro1 有未来 5h 倒计时，应排在未开始倒计时的 pro2 之前
+	rankedReset := RankBestAccounts(reloaded, base.Add(7*time.Minute))
+	if len(rankedReset) != 2 || rankedReset[0].Account.Alias != "pro1" {
+		t.Fatalf("expected pro1 ranked first under default reset strategy, got %+v", rankedReset)
+	}
+
+	// 验证 most 策略：pro2 (100%/92%) 应排在 pro1 (88%/26%) 之前
+	rankedMost := RankBestAccountsWithStrategy(reloaded, StrategyMost, base.Add(7*time.Minute))
+	if len(rankedMost) != 2 || rankedMost[0].Account.Alias != "pro2" {
+		t.Fatalf("expected pro2 ranked first under most strategy, got %+v", rankedMost)
+	}
+
+	// 验证 weekly 策略：pro2 (7d 92%) 应排在 pro1 (7d 26%) 之前
+	rankedWeekly := RankBestAccountsWithStrategy(reloaded, StrategyWeekly, base.Add(7*time.Minute))
+	if len(rankedWeekly) != 2 || rankedWeekly[0].Account.Alias != "pro2" {
+		t.Fatalf("expected pro2 ranked first under weekly strategy, got %+v", rankedWeekly)
+	}
+}
+
+func TestBestStrategyResetPriority(t *testing.T) {
+	now := time.Date(2026, 12, 16, 16, 0, 0, 0, time.UTC)
+	st := &State{
+		Settings: DefaultSettings(),
+		Accounts: []Account{
+			{
+				ID: "a1", Alias: "exhausted-soon", SignedIn: true,
+				Quota: &QuotaSnapshot{Groups: []QuotaGroup{{Name: "Gemini Models", Buckets: []QuotaBucket{
+					{Window: "5h", RemainingFraction: 0.0, ResetTime: now.Add(10 * time.Minute).Format(time.RFC3339)},
+					{Window: "weekly", RemainingFraction: 0.8},
+				}}}},
+			},
+			{
+				ID: "a2", Alias: "soon-35m", SignedIn: true,
+				Quota: &QuotaSnapshot{Groups: []QuotaGroup{{Name: "Gemini Models", Buckets: []QuotaBucket{
+					{Window: "5h", RemainingFraction: 0.4, ResetTime: now.Add(35 * time.Minute).Format(time.RFC3339)},
+					{Window: "weekly", RemainingFraction: 0.6},
+				}}}},
+			},
+			{
+				ID: "a3", Alias: "later-4h", SignedIn: true,
+				Quota: &QuotaSnapshot{Groups: []QuotaGroup{{Name: "Gemini Models", Buckets: []QuotaBucket{
+					{Window: "5h", RemainingFraction: 0.85, ResetTime: now.Add(4 * time.Hour).Format(time.RFC3339)},
+					{Window: "weekly", RemainingFraction: 0.9},
+				}}}},
+			},
+			{
+				ID: "a4", Alias: "fresh-idle", SignedIn: true,
+				Quota: &QuotaSnapshot{Groups: []QuotaGroup{{Name: "Gemini Models", Buckets: []QuotaBucket{
+					{Window: "5h", RemainingFraction: 1.0},
+					{Window: "weekly", RemainingFraction: 1.0},
+				}}}},
+			},
+		},
+	}
+
+	got := RankBestAccounts(st, now)
+	want := []string{"soon-35m", "later-4h", "fresh-idle", "exhausted-soon"}
+	if len(got) != len(want) {
+		t.Fatalf("len=%d want %d", len(got), len(want))
+	}
+	for i, alias := range want {
+		if got[i].Account.Alias != alias {
+			t.Fatalf("rank %d: got %s, want %s (all=%+v)", i, got[i].Account.Alias, alias, got)
+		}
 	}
 }

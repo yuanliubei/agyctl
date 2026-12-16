@@ -15,11 +15,12 @@ import (
 
 func newUseCmd(app *App) *cobra.Command {
 	var (
-		useBest  bool
-		reload   bool
-		noReload bool
-		agentID  string
-		force    bool
+		useBest      bool
+		strategyFlag string
+		reload       bool
+		noReload     bool
+		agentID      string
+		force        bool
 	)
 
 	cmd := &cobra.Command{
@@ -40,12 +41,16 @@ func newUseCmd(app *App) *cobra.Command {
 
 			switch {
 			case useBest:
-				ranked := store.RankBestAccounts(st, time.Now())
+				strat, sErr := store.ParseBestStrategy(strategyFlag, st.Settings.BestStrategy)
+				if sErr != nil {
+					return sErr
+				}
+				ranked := store.RankBestAccountsWithStrategy(st, strat, time.Now())
 				if len(ranked) == 0 {
 					return errors.New("未找到已登录的候选账号")
 				}
 				top := ranked[0]
-				fmt.Printf("智能推荐最优账号: %s (%s) — %s\n", top.Account.Alias, top.Account.Email, top.Reason)
+				fmt.Printf("智能推荐最优账号（策略: %s）: %s (%s) — %s\n", strat, top.Account.Alias, top.Account.Email, top.Reason)
 				if !force {
 					ok, err := confirmPrompt(fmt.Sprintf("确认切换到 %s？", top.Account.Alias), true)
 					if err != nil || !ok {
@@ -54,7 +59,7 @@ func newUseCmd(app *App) *cobra.Command {
 					}
 				}
 				target = store.FindByID(st, top.Account.ID)
-				reason = "best"
+				reason = "best:" + string(strat)
 
 			case len(args) == 0:
 				chosen, err := tui.SelectAccount(st.Accounts, st.ActiveAccountID)
@@ -119,6 +124,7 @@ func newUseCmd(app *App) *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&useBest, "best", false, "按本地缓存额度智能推荐并切换最优账号（需确认）")
+	cmd.Flags().StringVarP(&strategyFlag, "strategy", "s", "", "配合 --best 使用的选号策略: reset（默认，快重置优先）| most（最充裕优先）| weekly（每周余量拉平）")
 	cmd.Flags().BoolVar(&reload, "reload", true, "切换后自动通过 agyctl-bridge 热重载 Paseo 空闲会话")
 	cmd.Flags().BoolVar(&noReload, "no-reload", false, "仅切换配置，不通知 Paseo 重载会话")
 	cmd.Flags().StringVar(&agentID, "agent", "", "仅热重载指定的 Paseo agent ID")
