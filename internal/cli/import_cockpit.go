@@ -19,14 +19,16 @@ func newImportCmd(app *App) *cobra.Command {
 	}
 
 	var (
-		dbPath  string
-		dryRun  bool
-		noQuota bool
+		dbPath      string
+		filterEmail string
+		customAlias string
+		dryRun      bool
+		noQuota     bool
 	)
 
 	cockpitCmd := &cobra.Command{
 		Use:   "cockpit",
-		Short: "安全模式导入 Cockpit Tool 账号（仅读名单，逐个走官方 agy login --no-browser）",
+		Short: "安全模式导入 Cockpit Tool 账号（仅读名单，逐个或按 --email 走官方 agy login --no-browser）",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fmt.Println("安全模式说明：仅只读提取 Cockpit 账号邮箱与备注，绝不解密或搬运任何 OAuth Token。")
 			entries, err := cockpit.ReadAccountList(dbPath)
@@ -36,6 +38,19 @@ func newImportCmd(app *App) *cobra.Command {
 			if len(entries) == 0 {
 				fmt.Println("Cockpit 索引库中未发现 Antigravity 账号记录。")
 				return nil
+			}
+
+			if target := store.NormalizeEmail(filterEmail); target != "" {
+				var matched []cockpit.Entry
+				for _, e := range entries {
+					if store.NormalizeEmail(e.Email) == target {
+						matched = append(matched, e)
+					}
+				}
+				if len(matched) == 0 {
+					return fmt.Errorf("Cockpit 索引库中未找到邮箱 %s", target)
+				}
+				entries = matched
 			}
 
 			st, err := app.Store.Load()
@@ -66,12 +81,30 @@ func newImportCmd(app *App) *cobra.Command {
 				fmt.Printf("  %d. %s [%s]%s\n", i+1, e.Email, plan, note)
 			}
 			if len(pending) == 0 {
-				fmt.Println("全部 Cockpit 账号均已在 agyctl 中，无需重复导入。")
+				fmt.Println("目标 Cockpit 账号均已在 agyctl 中，无需重复导入。")
 				return nil
 			}
 			if dryRun {
 				fmt.Println("\n--dry-run 模式结束，未执行登录。")
 				return nil
+			}
+
+			// 指定了单个 --email 时，直接进入官方授权，省去二次交互回车。
+			if store.NormalizeEmail(filterEmail) != "" && len(pending) == 1 {
+				e := pending[0]
+				alias := store.NormalizeAlias(customAlias)
+				if alias == "" {
+					alias = store.DeriveAlias(st, "", e.Email)
+				}
+				return loginAccountFlow(cmd.Context(), app, loginOptions{
+					Alias:         alias,
+					ExpectedEmail: e.Email,
+					Note:          e.Name,
+					PlanHint:      e.PlanType,
+					Source:        "cockpit-import",
+					Activate:      false,
+					NoQuota:       noQuota,
+				})
 			}
 
 			reader := bufio.NewReader(os.Stdin)
@@ -82,7 +115,7 @@ func newImportCmd(app *App) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				defaultAlias := store.DeriveAlias(st, e.Name, e.Email)
+				defaultAlias := store.DeriveAlias(st, "", e.Email)
 				fmt.Printf("\n[%d/%d] 准备授权: %s（默认别名: %s）\n", i+1, len(pending), e.Email, defaultAlias)
 				fmt.Printf("按 Enter 开始授权，输入 s 跳过，输入 q 退出（也可直接输入自定义别名）: ")
 				line, _ := reader.ReadString('\n')
@@ -124,6 +157,8 @@ func newImportCmd(app *App) *cobra.Command {
 	}
 
 	cockpitCmd.Flags().StringVar(&dbPath, "db", "", "指定 Cockpit antigravity_accounts.sqlite 路径（默认 ~/.antigravity_cockpit/antigravity_accounts.sqlite）")
+	cockpitCmd.Flags().StringVar(&filterEmail, "email", "", "仅导入指定的 Cockpit 账号邮箱（直接进入官方 OAuth 授权）")
+	cockpitCmd.Flags().StringVar(&customAlias, "alias", "", "配合 --email 指定自定义别名（默认取邮箱前缀）")
 	cockpitCmd.Flags().BoolVar(&dryRun, "dry-run", false, "仅预览可导入的账号清单，不执行登录")
 	cockpitCmd.Flags().BoolVar(&noQuota, "no-quota", false, "导入授权后不立即查额度")
 
