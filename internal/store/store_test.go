@@ -123,21 +123,21 @@ func TestBestStrategyResetPriority(t *testing.T) {
 				ID: "a1", Alias: "exhausted-soon", SignedIn: true,
 				Quota: &QuotaSnapshot{Groups: []QuotaGroup{{Name: "Gemini Models", Buckets: []QuotaBucket{
 					{Window: "5h", RemainingFraction: 0.0, ResetTime: now.Add(10 * time.Minute).Format(time.RFC3339)},
-					{Window: "weekly", RemainingFraction: 0.8},
+					{Window: "weekly", RemainingFraction: 0.8, ResetTime: now.Add(2 * time.Hour).Format(time.RFC3339)},
 				}}}},
 			},
 			{
-				ID: "a2", Alias: "soon-35m", SignedIn: true,
+				ID: "a2", Alias: "week-soon-12h", SignedIn: true,
+				Quota: &QuotaSnapshot{Groups: []QuotaGroup{{Name: "Gemini Models", Buckets: []QuotaBucket{
+					{Window: "5h", RemainingFraction: 0.7, ResetTime: now.Add(4 * time.Hour).Format(time.RFC3339)},
+					{Window: "weekly", RemainingFraction: 0.4, ResetTime: now.Add(12 * time.Hour).Format(time.RFC3339)},
+				}}}},
+			},
+			{
+				ID: "a3", Alias: "week-later-5d", SignedIn: true,
 				Quota: &QuotaSnapshot{Groups: []QuotaGroup{{Name: "Gemini Models", Buckets: []QuotaBucket{
 					{Window: "5h", RemainingFraction: 0.4, ResetTime: now.Add(35 * time.Minute).Format(time.RFC3339)},
-					{Window: "weekly", RemainingFraction: 0.6},
-				}}}},
-			},
-			{
-				ID: "a3", Alias: "later-4h", SignedIn: true,
-				Quota: &QuotaSnapshot{Groups: []QuotaGroup{{Name: "Gemini Models", Buckets: []QuotaBucket{
-					{Window: "5h", RemainingFraction: 0.85, ResetTime: now.Add(4 * time.Hour).Format(time.RFC3339)},
-					{Window: "weekly", RemainingFraction: 0.9},
+					{Window: "weekly", RemainingFraction: 0.9, ResetTime: now.Add(120 * time.Hour).Format(time.RFC3339)},
 				}}}},
 			},
 			{
@@ -150,14 +150,21 @@ func TestBestStrategyResetPriority(t *testing.T) {
 		},
 	}
 
+	// 默认 reset 策略：可用前提下，最快周重置（12h）排第 1，5 天后周重置排第 2，未开倒计时排第 3，耗尽排最后
 	got := RankBestAccounts(st, now)
-	want := []string{"soon-35m", "later-4h", "fresh-idle", "exhausted-soon"}
-	if len(got) != len(want) {
-		t.Fatalf("len=%d want %d", len(got), len(want))
-	}
+	want := []string{"week-soon-12h", "week-later-5d", "fresh-idle", "exhausted-soon"}
 	for i, alias := range want {
 		if got[i].Account.Alias != alias {
-			t.Fatalf("rank %d: got %s, want %s (all=%+v)", i, got[i].Account.Alias, alias, got)
+			t.Fatalf("reset rank %d: got %s, want %s", i, got[i].Account.Alias, alias)
+		}
+	}
+
+	// reset-5h 策略：5h 最快重置（35m）排第 1
+	got5h := RankBestAccountsWithStrategy(st, StrategyReset5h, now)
+	want5h := []string{"week-later-5d", "week-soon-12h", "fresh-idle", "exhausted-soon"}
+	for i, alias := range want5h {
+		if got5h[i].Account.Alias != alias {
+			t.Fatalf("reset-5h rank %d: got %s, want %s", i, got5h[i].Account.Alias, alias)
 		}
 	}
 }

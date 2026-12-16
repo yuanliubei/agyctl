@@ -16,7 +16,7 @@ func newBestCmd(app *App) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "best",
-		Short: "基于本地缓存额度排序推荐最优账号（默认优先即将重置的账号，零网络请求）",
+		Short: "基于本地缓存额度排序推荐最优账号（默认优先最快周重置的账号，零网络请求）",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			st, err := app.Store.Load()
 			if err != nil {
@@ -35,7 +35,7 @@ func newBestCmd(app *App) *cobra.Command {
 				fmt.Println("暂无已登录账号可供推荐。")
 				return nil
 			}
-			fmt.Printf("选号策略: %s（可用 --strategy reset|most|weekly 切换）\n\n", strat)
+			fmt.Printf("选号策略: %s（可用 --strategy reset|reset-5h|most|weekly 切换）\n\n", strat)
 			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(tw, "RANK\tALIAS\tEMAIL\t5H\t7D\tLAST QUOTA\tREASON")
 			for i, c := range ranked {
@@ -73,6 +73,6 @@ func newBestCmd(app *App) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&strategyFlag, "strategy", "s", "", "选号策略: reset（默认，快重置优先）| most（最充裕优先）| weekly（每周余量拉平）")
+	cmd.Flags().StringVarP(&strategyFlag, "strategy", "s", "", "选号策略: reset（默认，最快周重置优先）| reset-5h（最快5h重置）| most（最充裕）| weekly（每周余量拉平）")
 	return cmd
 }

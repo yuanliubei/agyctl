@@ -62,7 +62,12 @@ func newUseCmd(app *App) *cobra.Command {
 				reason = "best:" + string(strat)
 
 			case len(args) == 0:
-				chosen, err := tui.SelectAccount(st.Accounts, st.ActiveAccountID)
+				strat, sErr := store.ParseBestStrategy(strategyFlag, st.Settings.BestStrategy)
+				if sErr != nil {
+					return sErr
+				}
+				ranked := store.RankBestAccountsWithStrategy(st, strat, time.Now())
+				chosen, err := tui.SelectAccount(st.Accounts, st.ActiveAccountID, ranked)
 				if err != nil {
 					return err
 				}
@@ -124,7 +129,7 @@ func newUseCmd(app *App) *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&useBest, "best", false, "按本地缓存额度智能推荐并切换最优账号（需确认）")
-	cmd.Flags().StringVarP(&strategyFlag, "strategy", "s", "", "配合 --best 使用的选号策略: reset（默认，快重置优先）| most（最充裕优先）| weekly（每周余量拉平）")
+	cmd.Flags().StringVarP(&strategyFlag, "strategy", "s", "", "选号策略: reset（默认，最快周重置优先）| reset-5h（最快5h重置）| most（最充裕）| weekly（每周余量拉平）")
 	cmd.Flags().BoolVar(&reload, "reload", true, "切换后自动通过 agyctl-bridge 热重载 Paseo 空闲会话")
 	cmd.Flags().BoolVar(&noReload, "no-reload", false, "仅切换配置，不通知 Paseo 重载会话")
 	cmd.Flags().StringVar(&agentID, "agent", "", "仅热重载指定的 Paseo agent ID")

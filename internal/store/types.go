@@ -108,8 +108,10 @@ type SwitchEvent struct {
 type BestStrategy string
 
 const (
-	// StrategyReset 默认策略：在有余量的账号中优先选最快重置的号，避免重置前额度浪费。
+	// StrategyReset 默认策略：在可用账号中优先选最快周重置（7d）的号，最大限度用完快过期的周额度。
 	StrategyReset BestStrategy = "reset"
+	// StrategyReset5h 最快 5h 重置优先：在可用账号中优先选 5h 窗口最快重置的号。
+	StrategyReset5h BestStrategy = "reset-5h"
 	// StrategyMost 最充裕优先：综合 5h 与 7d 余量（约 2:1）选最宽裕的号。
 	StrategyMost BestStrategy = "most"
 	// StrategyWeekly 每周余量优先：优先消耗 7d 剩余比例最高的号，拉平各账号周消耗。
