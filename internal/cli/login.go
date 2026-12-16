@@ -74,6 +74,7 @@ func loginAccountFlow(ctx context.Context, app *App, opts loginOptions) error {
 	}
 
 	var accountID string
+	createdNewProfile := false
 	if existing != nil {
 		accountID = existing.ID
 	} else {
@@ -81,10 +82,18 @@ func loginAccountFlow(ctx context.Context, app *App, opts loginOptions) error {
 		if err != nil {
 			return err
 		}
+		createdNewProfile = true
+	}
+
+	cleanupOrphan := func() {
+		if createdNewProfile {
+			_ = profile.SafeRemove(app.Store.ProfileRoot(accountID))
+		}
 	}
 
 	profileHome := app.Store.ProfileHome(accountID)
 	if err := app.Profile.Ensure(profileHome); err != nil {
+		cleanupOrphan()
 		return fmt.Errorf("初始化隔离 HOME 失败: %w", err)
 	}
 
@@ -97,17 +106,21 @@ func loginAccountFlow(ctx context.Context, app *App, opts loginOptions) error {
 	fmt.Println()
 
 	if err := runner.LoginInteractive(ctx, profileHome); err != nil {
+		cleanupOrphan()
 		return fmt.Errorf("官方 agy login 执行失败: %w", err)
 	}
 
 	if _, ok := profile.FindTokenFile(profileHome); !ok {
+		cleanupOrphan()
 		return fmt.Errorf("未在隔离目录检测到独立凭证文件，可能登录未完成或被写入系统钥匙串")
 	}
 
-	email, err := profile.ExtractEmail(profileHome)
+	identity, err := profile.ExtractIdentity(profileHome)
 	if err != nil {
-		return fmt.Errorf("提取登录邮箱失败: %w", err)
+		cleanupOrphan()
+		return fmt.Errorf("提取登录身份信息失败: %w", err)
 	}
+	email := identity.Email
 	if email == "" {
 		email = store.NormalizeEmail(opts.ExpectedEmail)
 	}
@@ -115,7 +128,7 @@ func loginAccountFlow(ctx context.Context, app *App, opts loginOptions) error {
 	// 检查提取出的邮箱是否已归属另一个账号，避免同邮箱重复建槽位。
 	if existing == nil && email != "" {
 		if dup := store.FindByEmail(st, email); dup != nil {
-			_ = profile.SafeRemove(app.Store.ProfileRoot(accountID))
+			cleanupOrphan()
 			return fmt.Errorf("邮箱 %s 已存在（别名: %s），如需重新授权请运行 `agyctl login %s`", email, dup.Alias, dup.Alias)
 		}
 	}
@@ -128,11 +141,16 @@ func loginAccountFlow(ctx context.Context, app *App, opts loginOptions) error {
 		finalAlias = store.DeriveAlias(st, "", email)
 	}
 
+	planHint := normalizeTierPlan(identity.TierDisplayName)
+	if planHint == "" {
+		planHint = opts.PlanHint
+	}
+
 	acc := store.Account{
 		ID:       accountID,
 		Alias:    finalAlias,
 		Email:    email,
-		Plan:     opts.PlanHint,
+		Plan:     planHint,
 		Note:     opts.Note,
 		Source:   opts.Source,
 		SignedIn: true,
@@ -164,7 +182,7 @@ func loginAccountFlow(ctx context.Context, app *App, opts loginOptions) error {
 			now := snap.FetchedAt
 			acc.Quota = snap
 			acc.LastQuotaAt = &now
-			if plan != "" && plan != "Unknown" {
+			if acc.Plan == "" && plan != "" && plan != "Unknown" {
 				acc.Plan = plan
 			}
 		}
@@ -195,4 +213,34 @@ func loginAccountFlow(ctx context.Context, app *App, opts loginOptions) error {
 	}
 	fmt.Println()
 	return nil
+}
+
+func normalizeTierPlan(display string) string {
+	s := strings.TrimSpace(display)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	switch {
+	case strings.Contains(lower, "ultra"):
+		return "Ultra"
+	case strings.Contains(lower, "pro"):
+		return "Pro"
+	case strings.Contains(lower, "plus"):
+		return "Plus"
+	case strings.Contains(lower, "team premium"):
+		return "Team Premium"
+	case strings.Contains(lower, "team standard"):
+		return "Team Standard"
+	case strings.Contains(lower, "team"):
+		return "Team"
+	case strings.Contains(lower, "pay-as-you-go") || strings.Contains(lower, "payg"):
+		return "PAYG"
+	case strings.Contains(lower, "enterprise"):
+		return "Enterprise"
+	case strings.Contains(lower, "free") || strings.Contains(lower, "starter"):
+		return "Free"
+	default:
+		return s
+	}
 }

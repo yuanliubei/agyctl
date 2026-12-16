@@ -13,7 +13,9 @@ import (
 )
 
 const (
-	// OAuthTokenFileName 是 agy 在文件存储模式下保存登录态的文件名。
+	// UnifiedOAuthTokenFileName 是新版 agy (1.5+) 在独立隔离目录保存登录态的文件名。
+	UnifiedOAuthTokenFileName = "antigravity-oauth-token-unified"
+	// OAuthTokenFileName 是旧版 agy 在文件存储模式下保存登录态的文件名。
 	OAuthTokenFileName = "jetski-standalone-oauth-token"
 	maxCredentialBytes = 64 * 1024
 )
@@ -21,8 +23,8 @@ const (
 // sharedCLIDirs 为跨账号共享的对话与产物目录，切号后无缝继续同一会话。
 var sharedCLIDirs = []string{"conversations", "brain", "implicit"}
 
-// credentialNamePattern 屏蔽真实 ~/.gemini 根目录中任何可能包含系统登录凭证的文件。
-var credentialNamePattern = regexp.MustCompile(`(?i)(auth|token|cred|oauth|keyring|secret|account)`)
+// credentialNamePattern 屏蔽真实 ~/.gemini 根目录中任何可能包含系统登录凭证或会话锁的文件。
+var credentialNamePattern = regexp.MustCompile(`(?i)(auth|token|cred|oauth|keyring|secret|account|session)`)
 
 // HealthReport 描述单个账号隔离目录的健康状态。
 type HealthReport struct {
@@ -101,11 +103,13 @@ func (m *Manager) Ensure(profileHome string) error {
 	return nil
 }
 
-// FindTokenFile 检查隔离 profile 中是否存在非符号链接的真实凭证文件。
+// FindTokenFile 检查隔离 profile 中是否存在非符号链接的真实凭证文件（兼容新版 unified 与旧版 jetski 文件名）。
 func FindTokenFile(profileHome string) (string, bool) {
 	candidates := []string{
-		filepath.Join(profileHome, ".gemini", OAuthTokenFileName),
+		filepath.Join(profileHome, ".gemini", "antigravity-cli", UnifiedOAuthTokenFileName),
 		filepath.Join(profileHome, ".gemini", "antigravity-cli", OAuthTokenFileName),
+		filepath.Join(profileHome, ".gemini", UnifiedOAuthTokenFileName),
+		filepath.Join(profileHome, ".gemini", OAuthTokenFileName),
 	}
 	for _, p := range candidates {
 		info, err := os.Lstat(p)
@@ -122,52 +126,72 @@ func FindTokenFile(profileHome string) (string, bool) {
 	return "", false
 }
 
-// ExtractEmail 仅从隔离 profile 的真实凭证文件中提取邮箱，读取后立即清零内存缓冲区。
+// Identity 仅包含从本地隔离凭证中提取的非敏感身份元信息（不含任何 Token）。
+type Identity struct {
+	Email           string
+	TierDisplayName string
+}
+
+// ExtractIdentity 从隔离 profile 的真实凭证文件中提取邮箱与套餐显示名，读取后立即清零内存缓冲区。
 // 不记录、不返回、不保存任何 OAuth token 字段。
-func ExtractEmail(profileHome string) (string, error) {
+func ExtractIdentity(profileHome string) (Identity, error) {
 	tokenPath, ok := FindTokenFile(profileHome)
 	if !ok {
-		return "", nil
+		return Identity{}, nil
 	}
 	f, err := os.Open(tokenPath)
 	if err != nil {
-		return "", err
+		return Identity{}, err
 	}
 	defer f.Close()
 
 	data, err := io.ReadAll(io.LimitReader(f, maxCredentialBytes+1))
 	if err != nil {
-		return "", err
+		return Identity{}, err
 	}
 	defer zeroBytes(data)
 
 	if len(data) == 0 || len(data) > maxCredentialBytes {
-		return "", nil
+		return Identity{}, nil
 	}
-	return extractEmailFromJSONBytes(data, false), nil
+	return extractIdentityFromJSONBytes(data, false), nil
 }
 
-func extractEmailFromJSONBytes(buf []byte, nested bool) string {
+// ExtractEmail 仅从隔离 profile 的真实凭证文件中提取邮箱，读取后立即清零内存缓冲区。
+func ExtractEmail(profileHome string) (string, error) {
+	id, err := ExtractIdentity(profileHome)
+	return id.Email, err
+}
+
+func extractIdentityFromJSONBytes(buf []byte, nested bool) Identity {
 	var raw map[string]any
 	if err := json.Unmarshal(buf, &raw); err != nil {
-		return ""
+		return Identity{}
 	}
+	var out Identity
 	if v, ok := raw["id_token_email"].(string); ok {
-		if email := sanitizeEmail(v); email != "" {
-			return email
-		}
+		out.Email = sanitizeEmail(v)
 	}
-	if nested {
-		return ""
+	if v, ok := raw["tier_display_name"].(string); ok {
+		out.TierDisplayName = strings.TrimSpace(v)
+	}
+	if out.Email != "" || nested {
+		return out
 	}
 	if encoded, ok := raw["token"].(string); ok && encoded != "" {
 		decoded, err := base64.StdEncoding.DecodeString(encoded)
 		if err == nil {
 			defer zeroBytes(decoded)
-			return extractEmailFromJSONBytes(decoded, true)
+			inner := extractIdentityFromJSONBytes(decoded, true)
+			if out.Email == "" {
+				out.Email = inner.Email
+			}
+			if out.TierDisplayName == "" {
+				out.TierDisplayName = inner.TierDisplayName
+			}
 		}
 	}
-	return ""
+	return out
 }
 
 func sanitizeEmail(s string) string {
