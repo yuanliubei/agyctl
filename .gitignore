@@ -1,6 +1,6 @@
 # Build outputs
-bin/
-agyctl
+/bin/
+/agyctl
 
 # Local Node dependencies
 paseo-bridge/node_modules/
