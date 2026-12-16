@@ -1,0 +1,9 @@
+{
+  "id": "agyctl-bridge",
+  "name": "agyctl Bridge",
+  "description": "Minimal server-only hot-reload bridge connecting agyctl CLI to Paseo Antigravity sessions (no background polling, no auto-fallback).",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.5"
+  }
+}

@@ -1,0 +1,12 @@
+# Build outputs
+bin/
+agyctl
+
+# Local Node dependencies
+paseo-bridge/node_modules/
+
+# OS / Editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
