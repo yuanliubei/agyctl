@@ -20,7 +20,7 @@ const fakeSSHConnection = "127.0.0.1 0 127.0.0.1 0"
 
 // Runner 封装全部官方 agy 二进制子命令调用，绝不直接请求 Google 私有接口。
 type Runner struct {
-	BinPath     string
+	BinPath      string
 	NoBrowserDir string
 }
 
@@ -161,6 +161,12 @@ func (r *Runner) Logout(ctx context.Context, profileHome string) error {
 
 // Usage 调用官方 `agy usage --json` 查询额度，并解析为结构化快照与推断套餐。
 func (r *Runner) Usage(ctx context.Context, profileHome string) (*store.QuotaSnapshot, string, error) {
+	snap, plan, _, err := r.UsageWithJSON(ctx, profileHome)
+	return snap, plan, err
+}
+
+// UsageWithJSON 从同一次官方查询返回缓存快照和原始 JSON，供命令行直接输出。
+func (r *Runner) UsageWithJSON(ctx context.Context, profileHome string) (*store.QuotaSnapshot, string, []byte, error) {
 	nb, _ := r.ensureNoBrowserBin()
 	cmd := exec.CommandContext(ctx, r.BinPath, "usage", "--json")
 	cmd.Env = ProfileEnv(profileHome, true, nb)
@@ -172,9 +178,17 @@ func (r *Runner) Usage(ctx context.Context, profileHome string) (*store.QuotaSna
 		if errMsg == "" {
 			errMsg = strings.TrimSpace(stdout.String())
 		}
-		return nil, "", fmt.Errorf("agy usage failed: %w (%s)", err, errMsg)
+		return nil, "", nil, fmt.Errorf("agy usage failed: %w (%s)", err, errMsg)
 	}
-	return ParseUsageJSON(stdout.Bytes(), time.Now().UTC())
+	raw := stdout.Bytes()
+	snap, plan, err := ParseUsageJSON(raw, time.Now().UTC())
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if start := bytes.IndexByte(raw, '{'); start > 0 {
+		raw = raw[start:]
+	}
+	return snap, plan, raw, nil
 }
 
 // ExecInteractive 在隔离账号环境中执行任意命令（如 `agyctl exec pro2 -- agy ...`）。
@@ -245,6 +259,7 @@ func ParseUsageJSON(raw []byte, now time.Time) (*store.QuotaSnapshot, string, er
 		FetchedAt:  now,
 		RawSummary: strings.TrimSpace(env.Response),
 	}
+	hasBuckets := false
 	has5h := false
 	hasWeekly := false
 	has3P := false
@@ -259,6 +274,7 @@ func ParseUsageJSON(raw []byte, now time.Time) (*store.QuotaSnapshot, string, er
 				has3P = true
 			}
 			for _, b := range g.Buckets {
+				hasBuckets = true
 				if b.Window == "5h" {
 					has5h = true
 				}
@@ -301,5 +317,8 @@ func ParseUsageJSON(raw []byte, now time.Time) (*store.QuotaSnapshot, string, er
 		plan = "Free/Plus"
 	}
 
+	if !snap.IsShared && !hasBuckets {
+		return nil, "", errors.New("官方查询未返回可用额度数据")
+	}
 	return snap, plan, nil
 }

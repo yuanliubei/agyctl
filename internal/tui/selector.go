@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"time"
 
@@ -32,6 +33,7 @@ var (
 )
 
 type selectorModel struct {
+	action     string
 	accounts   []store.Account
 	activeID   string
 	bestID     string
@@ -140,7 +142,7 @@ func (m selectorModel) View() string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("agyctl 交互式选号与实时预览（纯读本地缓存，零网络请求）"))
 	b.WriteString("\n")
-	b.WriteString(subtitleStyle.Render("↑/↓ 或 j/k 移动预览 · b 跳到推荐号 · Enter 切换并热重载 Paseo · q/Esc 取消"))
+	b.WriteString(subtitleStyle.Render("↑/↓ 或 j/k 移动预览 · b 跳到推荐号 · Enter " + m.action + " · q/Esc 取消"))
 	b.WriteString("\n\n")
 
 	// 顶部：紧凑单行总览表（可滚动窗口，多账号不溢屏）
@@ -308,7 +310,7 @@ func (m selectorModel) renderPreviewCard(acc store.Account) string {
 }
 
 // SelectAccount 启动 Bubble Tea 交互式选号与预览界面，返回被选中的账号；用户取消时返回 (nil, nil)。
-func SelectAccount(accounts []store.Account, activeID string, ranked []store.BestCandidate) (*store.Account, error) {
+func SelectAccount(accounts []store.Account, activeID string, ranked []store.BestCandidate, action string) (*store.Account, error) {
 	if len(accounts) == 0 {
 		return nil, nil
 	}
@@ -329,6 +331,7 @@ func SelectAccount(accounts []store.Account, activeID string, ranked []store.Bes
 	}
 
 	m := selectorModel{
+		action:     action,
 		accounts:   accounts,
 		activeID:   activeID,
 		bestID:     bestID,
@@ -336,7 +339,7 @@ func SelectAccount(accounts []store.Account, activeID string, ranked []store.Bes
 		cursor:     initialCursor,
 		now:        time.Now(),
 	}
-	p := tea.NewProgram(m)
+	p := tea.NewProgram(m, tea.WithOutput(os.Stderr))
 	finalModel, err := p.Run()
 	if err != nil {
 		return nil, err

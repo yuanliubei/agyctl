@@ -67,7 +67,7 @@ func newUseCmd(app *App) *cobra.Command {
 					return sErr
 				}
 				ranked := store.RankBestAccountsWithStrategy(st, strat, time.Now())
-				chosen, err := tui.SelectAccount(st.Accounts, st.ActiveAccountID, ranked)
+				chosen, err := tui.SelectAccount(st.Accounts, st.ActiveAccountID, ranked, "切换并热重载 Paseo")
 				if err != nil {
 					return err
 				}
@@ -138,9 +138,7 @@ func newUseCmd(app *App) *cobra.Command {
 }
 
 func triggerPaseoReload(ctx context.Context, app *App, agentID, alias string) {
-	rCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	resp, err := app.Bridge.Reload(rCtx, bridge.ReloadRequest{
+	resp, err := app.Bridge.Reload(ctx, bridge.ReloadRequest{
 		AgentID: agentID,
 		Reason:  "agyctl use " + alias,
 	})
@@ -152,9 +150,13 @@ func triggerPaseoReload(ctx context.Context, app *App, agentID, alias string) {
 		fmt.Printf("警告：通知 Paseo 热重载失败: %v\n", err)
 		return
 	}
+	if resp.Reloaded == 0 && resp.SkippedBusy == 0 && resp.Failed == 0 {
+		fmt.Println("Paseo 未找到匹配的 Antigravity 会话，本次没有重载会话。")
+		return
+	}
 	fmt.Printf("Paseo 热重载完成：已立即生效 %d 个空闲会话", resp.Reloaded)
 	if resp.SkippedBusy > 0 {
-		fmt.Printf("，安全跳过 %d 个运行中会话（当前回合结束后自动使用新号）", resp.SkippedBusy)
+		fmt.Printf("，安全跳过 %d 个运行中会话（回合结束后请再次运行 agyctl use %s）", resp.SkippedBusy, alias)
 	}
 	if resp.Failed > 0 {
 		fmt.Printf("，失败 %d 个", resp.Failed)

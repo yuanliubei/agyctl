@@ -34,9 +34,9 @@ type refreshItemResult struct {
 
 func newRefreshCmd(app *App) *cobra.Command {
 	var (
-		all     bool
-		force   bool
-		dryRun  bool
+		all    bool
+		force  bool
+		dryRun bool
 	)
 
 	cmd := &cobra.Command{
@@ -250,25 +250,17 @@ func executeSafeRefresh(ctx context.Context, app *App, st *store.State, targets 
 		}
 
 		consecutiveRiskErrors = 0
-		now := snap.FetchedAt
-		acc.Quota = snap
-		acc.LastQuotaAt = &now
-		acc.UpdatedAt = now
-		if acc.Plan == "" && plan != "" && plan != "Unknown" {
-			acc.Plan = plan
-		}
-
-		// 每刷新完一个账号立即原子落盘，避免中途中断丢失进度。
-		if saveErr := app.Store.Save(st); saveErr != nil {
+		saved, saveErr := saveQuota(app.Store, acc.ID, snap, plan)
+		if saveErr != nil {
 			item.Status = "error"
 			item.Note = fmt.Sprintf("已获取但保存状态失败: %v", saveErr)
 			results = append(results, item)
 			continue
 		}
 
-		item.Plan = acc.Plan
-		item.LastQuotaAt = acc.LastQuotaAt
-		item.Quota = acc.Quota
+		item.Plan = saved.Plan
+		item.LastQuotaAt = saved.LastQuotaAt
+		item.Quota = saved.Quota
 		item.Status = "refreshed"
 		item.Note = "已更新"
 		results = append(results, item)
@@ -337,4 +329,26 @@ func renderRefreshSummary(results []refreshItemResult) error {
 		)
 	}
 	return tw.Flush()
+}
+
+// 查询期间可能发生切号，落盘前按原账号 ID 合并到最新状态。
+func saveQuota(db *store.Store, id string, snap *store.QuotaSnapshot, plan string) (*store.Account, error) {
+	st, err := db.Load()
+	if err != nil {
+		return nil, err
+	}
+	acc := store.FindByID(st, id)
+	if acc == nil || !acc.SignedIn {
+		return nil, errors.New("查询账号已删除或退出登录")
+	}
+	if acc.LastQuotaAt != nil && acc.LastQuotaAt.After(snap.FetchedAt) {
+		return acc, nil
+	}
+	acc.Quota = snap
+	acc.LastQuotaAt = &snap.FetchedAt
+	acc.UpdatedAt = snap.FetchedAt
+	if acc.Plan == "" && plan != "" && plan != "Unknown" {
+		acc.Plan = plan
+	}
+	return acc, db.Save(st)
 }

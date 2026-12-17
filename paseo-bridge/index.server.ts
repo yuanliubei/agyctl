@@ -30,7 +30,7 @@ export default function contribute(server: PluginServerContext) {
 
   const stopOpenHook = server.addHook("agent.open.before", async ({ request }, ctx) => {
     if (ctx?.paseo && !hostPaseo) {
-      hostPaseo = ctx.paseo as unknown as PaseoApiLike;
+      hostPaseo = ctx.paseo;
     }
     if (!isAntigravityProvider(request.provider)) {
       return undefined;

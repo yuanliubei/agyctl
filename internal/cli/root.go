@@ -88,6 +88,8 @@ func NewRootCmd() *cobra.Command {
 		newLoginCmd(app),
 		newImportCmd(app),
 		newUseCmd(app),
+		newOpenCmd(app),
+		newUsageCmd(app),
 		newBestCmd(app),
 		newQuotaCmd(app),
 		newRefreshCmd(app),

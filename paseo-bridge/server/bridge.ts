@@ -1,3 +1,4 @@
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -15,24 +16,8 @@ export interface ActivePointer {
   profile_cli_dir: string;
 }
 
-export interface AgentSummaryLike {
-  id: string;
-  title?: string | null;
-  provider?: string | null;
-  status?: string | null;
-  archivedAt?: string | null;
-  activeTurn?: unknown;
-}
-
-export interface PaseoApiLike {
-  agents: {
-    list?: (options?: Record<string, unknown>) => Promise<AgentSummaryLike[] | { agents?: AgentSummaryLike[] }>;
-    ref: (agentId: string) => {
-      reload: () => Promise<unknown>;
-      refresh?: () => Promise<{ agent?: AgentSummaryLike } | null>;
-    };
-  };
-}
+export type PaseoApiLike = PluginHandlerContext["paseo"];
+type AgentSummary = Awaited<ReturnType<PaseoApiLike["agents"]["list"]>>["entries"][number]["agent"];
 
 export function isAntigravityProvider(provider: string | null | undefined): boolean {
   if (!provider) return false;
@@ -81,15 +66,26 @@ export function buildSessionEnv(
   };
 }
 
-function isBusy(agent: AgentSummaryLike): boolean {
+function isBusy(agent: AgentSummary): boolean {
   return Boolean(agent.activeTurn) || agent.status === "running" || agent.status === "initializing";
 }
 
-async function listLiveAntigravityAgents(paseo: PaseoApiLike | null): Promise<AgentSummaryLike[]> {
-  if (!paseo?.agents?.list) return [];
-  const raw = await paseo.agents.list();
-  const items = Array.isArray(raw) ? raw : Array.isArray(raw?.agents) ? raw.agents : [];
-  return items.filter((a) => !a.archivedAt && a.status !== "closed" && isAntigravityProvider(a.provider));
+async function listLiveAntigravityAgents(paseo: PaseoApiLike): Promise<AgentSummary[]> {
+  const agents = new Map<string, AgentSummary>();
+  let cursor: string | undefined;
+  do {
+    const { entries, pageInfo } = await paseo.agents.list({
+      page: { limit: 100, cursor },
+      filter: { statuses: ["idle", "running", "initializing", "error"] },
+    });
+    for (const { agent } of entries) {
+      if (!agent.archivedAt && agent.status !== "closed" && isAntigravityProvider(agent.provider)) {
+        agents.set(agent.id, agent);
+      }
+    }
+    cursor = pageInfo.nextCursor ?? undefined;
+  } while (cursor);
+  return Array.from(agents.values());
 }
 
 function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
@@ -146,6 +142,11 @@ export async function startBridgeServer(
         return;
       }
 
+      if (!paseo) {
+        sendJson(res, 503, { error: "paseo api not ready yet" });
+        return;
+      }
+
       if (req.method === "GET" && url.pathname === "/agents") {
         const agents = await listLiveAntigravityAgents(paseo);
         sendJson(res, 200, {
@@ -162,10 +163,6 @@ export async function startBridgeServer(
       }
 
       if (req.method === "POST" && url.pathname === "/reload") {
-        if (!paseo) {
-          sendJson(res, 503, { error: "paseo api not ready yet" });
-          return;
-        }
         const body = await readJsonBody<{ agent_id?: string; reason?: string }>(req);
         const targetId = body.agent_id?.trim() ?? "";
         const live = await listLiveAntigravityAgents(paseo);
@@ -184,7 +181,18 @@ export async function startBridgeServer(
             continue;
           }
           try {
-            await paseo.agents.ref(agent.id).reload();
+            const ref = paseo.agents.ref(agent.id);
+            const current = (await ref.refresh())?.agent;
+            if (!current || current.archivedAt || !isAntigravityProvider(current.provider)) {
+              throw new Error("会话已不可用");
+            }
+            if (isBusy(current) || current.status !== "idle") {
+              skippedBusy++;
+              items.push({ id: agent.id, title, action: "skipped_busy" });
+              continue;
+            }
+            const result = await ref.reload();
+            if (!result || result.agent.status === "error") throw new Error("会话重载失败");
             reloaded++;
             items.push({ id: agent.id, title, action: "reloaded" });
           } catch (err) {

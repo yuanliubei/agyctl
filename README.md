@@ -32,6 +32,8 @@ make bridge-install
 | `agyctl ls [--full-email] [--json]` | 列出账号、缓存 5h/7d 余量及重置倒计时、**上次查额时间**、**最近 3 次切换时间** |
 | `agyctl use` | 打开**交互式 TUI 选号与实时预览界面**（上方紧凑列表 + 下方高亮账号完整额度/重置时间/切换历史预览，按 `b` 跳推荐号，`Enter` 切换并热重载 Paseo） |
 | `agyctl use <alias\|email> [--no-reload]` | 直接切换默认账号并热重载 Paseo 中空闲的 Antigravity 会话（不打断运行中回合） |
+| `agyctl open [alias\|email]` | 在当前终端启动官方 `agy`。无参数时用 `use` 的界面选号，`--current` 直接使用当前账号。仅对本次启动生效，Paseo 继续使用默认账号。 |
+| `agyctl usage [alias\|email] [--current] [--json]` | 默认交互选号，回车后调用官方 `agy usage` 实时查询一次。可指定账号或用 `--current` 直接查询当前账号。`--json` 默认查询当前账号，`-i --json` 先选号再输出官方 JSON。查询成功后自动更新该账号的额度缓存和上次查额时间，批量刷新可用 `refresh`。 |
 | `agyctl best [-s reset\|reset-5h\|most\|weekly]` | 基于本地缓存推荐最优账号（默认 `reset` 优先最快**周重置**的可用账号；支持 `reset-5h`、`most`、`weekly`） |
 | `agyctl use --best [-s reset\|reset-5h\|most\|weekly]` | 按指定策略推荐并确认切换（零网络请求） |
 | `agyctl quota [alias\|--all]` | 纯读本地缓存查看 5h/每周额度与精确重置时间（零网络请求） |

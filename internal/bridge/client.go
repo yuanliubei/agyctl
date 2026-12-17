@@ -80,7 +80,8 @@ func NewClient(socketPath string) *Client {
 		SocketPath: socketPath,
 		httpClient: &http.Client{
 			Transport: transport,
-			Timeout:   15 * time.Second,
+			// 桥接插件逐个重启空闲会话，多会话重载可能超过 15 秒。
+			Timeout: 90 * time.Second,
 		},
 	}
 }
