@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { readActivePointer } from "../server/bridge";
+import { applySessionEnv, ensureSessionProxyReady, readActivePointer } from "../server/bridge";
 import { accountMetadataKey, cachedCandidates, quotaExhaustion, registerQuotaRecovery, sessionProfile } from "../server/quota-recovery";
 import { quotaOptionsRpc, switchQuotaAccountRpc } from "../shared/quota-recovery";
 
@@ -114,4 +115,101 @@ test("确认后仅重载目标会话，失败恢复原配置，全局 use 作废
   assert.equal(effective.account_id, "spare");
   const changed = await sessionProfile({ ...active, switched_at: "2026-12-22T11:00:00Z" }, agent.metadata[accountMetadataKey]);
   assert.equal(changed.account_id, "primary");
+});
+
+test("账号级代理注入、direct 清理、NO_PROXY 放行及 Fail-Closed 校验", async (t) => {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const livePort = (server.address() as net.AddressInfo).port;
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+  const deadServer = net.createServer();
+  await new Promise<void>((resolve) => deadServer.listen(0, "127.0.0.1", () => resolve()));
+  const deadPort = (deadServer.address() as net.AddressInfo).port;
+  await new Promise<void>((resolve) => deadServer.close(() => resolve()));
+
+  const baseProfile = {
+    account_id: "work",
+    alias: "Work",
+    profile_home: "/tmp/work-home",
+    profile_cli_dir: "/tmp/work-home/.gemini/antigravity-cli",
+  };
+
+  // node 模式：覆写 6 个代理变量并强放行本机回环
+  const nodeProfile = {
+    ...baseProfile,
+    proxy: {
+      mode: "node",
+      node_name: "US-01",
+      proxy_url: `http://127.0.0.1:${livePort}`,
+      local_port: livePort,
+      no_proxy: ["127.0.0.1", "localhost", "::1", ".corp.local"],
+    },
+  };
+  await ensureSessionProxyReady(nodeProfile);
+  const nodeEnv = applySessionEnv(nodeProfile, { http_proxy: "http://127.0.0.1:7897", NO_PROXY: "internal.lan" });
+  assert.equal(nodeEnv.HTTP_PROXY, `http://127.0.0.1:${livePort}`);
+  assert.equal(nodeEnv.https_proxy, `http://127.0.0.1:${livePort}`);
+  assert.equal(nodeEnv.ALL_PROXY, `http://127.0.0.1:${livePort}`);
+  assert.match(nodeEnv.NO_PROXY, /127\.0\.0\.1/);
+  assert.match(nodeEnv.NO_PROXY, /localhost/);
+  assert.match(nodeEnv.NO_PROXY, /internal\.lan/);
+  assert.match(nodeEnv.no_proxy, /\.corp\.local/);
+
+  // direct 模式：清空宿主机所有代理变量
+  const directEnv = applySessionEnv(
+    { ...baseProfile, proxy: { mode: "direct" } },
+    { HTTP_PROXY: "http://127.0.0.1:7897", https_proxy: "http://127.0.0.1:7897", KEEP: "yes" },
+  );
+  assert.equal("HTTP_PROXY" in directEnv, false);
+  assert.equal("https_proxy" in directEnv, false);
+  assert.equal(directEnv.KEEP, "yes");
+
+  // Fail-Closed：端口未监听且无可用 agyctl 拉起时必须抛错阻断
+  const prevBin = process.env.AGYCTL_BIN;
+  process.env.AGYCTL_BIN = "/nonexistent/agyctl";
+  t.after(() => {
+    if (prevBin === undefined) delete process.env.AGYCTL_BIN;
+    else process.env.AGYCTL_BIN = prevBin;
+  });
+  await assert.rejects(
+    ensureSessionProxyReady({
+      ...baseProfile,
+      proxy: { mode: "node", node_name: "DeadNode", proxy_url: `http://127.0.0.1:${deadPort}` },
+    }),
+    /Fail-Closed/,
+  );
+
+  // 额度切换备用账号时应同步读取备用账号自己的代理端口
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "agyctl-spare-proxy-"));
+  const prevHome = process.env.AGYCTL_HOME;
+  process.env.AGYCTL_HOME = home;
+  t.after(async () => {
+    if (prevHome === undefined) delete process.env.AGYCTL_HOME;
+    else process.env.AGYCTL_HOME = prevHome;
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  await fs.mkdir(path.join(home, "profiles", "spare", "home"), { recursive: true });
+  await fs.writeFile(
+    path.join(home, "state.json"),
+    JSON.stringify({
+      accounts: [
+        {
+          id: "spare",
+          alias: "Spare",
+          signed_in: true,
+          proxy: { mode: "node", node_id: "n2", node_name: "JP-02", local_port: 28102 },
+        },
+      ],
+      settings: { no_proxy_extra: [".private.lan"] },
+    }),
+  );
+  const active = { ...baseProfile, switched_at: "2026-12-23T00:00:00Z" };
+  const resolved = await sessionProfile(active, {
+    accountId: "spare",
+    generation: JSON.stringify([active.account_id, active.switched_at]),
+  });
+  assert.equal(resolved.account_id, "spare");
+  assert.equal(resolved.proxy?.proxy_url, "http://127.0.0.1:28102");
+  assert.ok(resolved.proxy?.no_proxy?.includes(".private.lan"));
 });

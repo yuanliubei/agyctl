@@ -60,6 +60,9 @@ func Open(rootDir string) (*Store, error) {
 
 func (s *Store) StatePath() string         { return filepath.Join(s.RootDir, "state.json") }
 func (s *Store) ActivePath() string        { return filepath.Join(s.RootDir, "active.json") }
+func (s *Store) ProxiesPath() string       { return filepath.Join(s.RootDir, "proxies.json") }
+func (s *Store) RuntimeDir() string        { return filepath.Join(s.RootDir, "runtime") }
+func (s *Store) ShimsDir() string          { return filepath.Join(s.RootDir, "shims") }
 func (s *Store) ProfilesDir() string       { return filepath.Join(s.RootDir, "profiles") }
 func (s *Store) SocketPath() string        { return filepath.Join(s.RootDir, "paseo-bridge.sock") }
 func (s *Store) ProfileRoot(id string) string { return filepath.Join(s.ProfilesDir(), id) }
@@ -75,6 +78,7 @@ func DefaultSettings() Settings {
 		SwitchWarnWindowMinutes: 10,
 		SwitchWarnThreshold:     2,
 		BestStrategy:            StrategyReset,
+		ProxyPortStart:          DefaultProxyPortStart,
 	}
 }
 
@@ -113,6 +117,9 @@ func (s *Store) Load() (*State, error) {
 	if st.Settings.BestStrategy == "" {
 		st.Settings.BestStrategy = StrategyReset
 	}
+	if st.Settings.ProxyPortStart <= 0 {
+		st.Settings.ProxyPortStart = DefaultProxyPortStart
+	}
 	return &st, nil
 }
 
@@ -149,6 +156,7 @@ func (s *Store) SyncActivePointer(st *State) error {
 		ProfileHome:   s.ProfileHome(acc.ID),
 		ProfileCLIDir: s.ProfileCLIDir(acc.ID),
 		LastQuotaAt:   acc.LastQuotaAt,
+		Proxy:         ResolveActiveProxy(acc, st.Settings),
 	}
 	if last := acc.LastNSwitches(1); len(last) > 0 {
 		ptr.SwitchedAt = last[0]
@@ -173,6 +181,67 @@ func (s *Store) SyncActivePointer(st *State) error {
 	}
 	data = append(data, '\n')
 	return atomicWriteFile(s.ActivePath(), data, 0o600)
+}
+
+// ResolveActiveProxy 将账号的代理绑定和全局放行列表解析为轻量 ActiveProxy。
+// 未绑定或 inherit 模式返回 nil（表示继承宿主机环境变量）。
+func ResolveActiveProxy(acc *Account, settings Settings) *ActiveProxy {
+	if acc == nil || acc.Proxy == nil {
+		return nil
+	}
+	mode := acc.Proxy.EffectiveMode()
+	switch mode {
+	case ProxyModeDirect:
+		return &ActiveProxy{Mode: ProxyModeDirect}
+	case ProxyModeNode:
+		proxyURL := strings.TrimSpace(acc.Proxy.PassthroughURL)
+		if proxyURL == "" && acc.Proxy.LocalPort > 0 {
+			proxyURL = fmt.Sprintf("http://127.0.0.1:%d", acc.Proxy.LocalPort)
+		}
+		if proxyURL == "" {
+			return nil
+		}
+		return &ActiveProxy{
+			Mode:      ProxyModeNode,
+			NodeID:    acc.Proxy.NodeID,
+			NodeName:  acc.Proxy.NodeName,
+			ProxyURL:  proxyURL,
+			LocalPort: acc.Proxy.LocalPort,
+			NoProxy:   MergeNoProxyList(settings.NoProxyExtra),
+		}
+	default:
+		return nil
+	}
+}
+
+// MergeNoProxyList 合并必须放行的本机回环地址与用户自定义排除列表。
+func MergeNoProxyList(extra ...[]string) []string {
+	defaults := []string{"127.0.0.1", "localhost", "::1"}
+	seen := make(map[string]struct{}, len(defaults)+8)
+	out := make([]string, 0, len(defaults)+8)
+	add := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			item := strings.TrimSpace(part)
+			if item == "" {
+				continue
+			}
+			key := strings.ToLower(item)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, item)
+		}
+	}
+	for _, d := range defaults {
+		add(d)
+	}
+	for _, group := range extra {
+		for _, item := range group {
+			add(item)
+		}
+	}
+	return out
 }
 
 // ReadActivePointer 直接读取轻量 active.json，适合 shell prompt 零开销调用。

@@ -254,6 +254,18 @@ func (m selectorModel) renderPreviewCard(acc store.Account) string {
 	if acc.Note != "" {
 		p.WriteString(dimStyle.Render("备注: ") + acc.Note + "\n")
 	}
+	if acc.Proxy != nil && acc.Proxy.EffectiveMode() != store.ProxyModeInherit {
+		switch acc.Proxy.EffectiveMode() {
+		case store.ProxyModeDirect:
+			p.WriteString(dimStyle.Render("固定代理: ") + "direct（强制直连）\n")
+		case store.ProxyModeNode:
+			endpoint := acc.Proxy.PassthroughURL
+			if endpoint == "" && acc.Proxy.LocalPort > 0 {
+				endpoint = fmt.Sprintf("http://127.0.0.1:%d", acc.Proxy.LocalPort)
+			}
+			p.WriteString(fmt.Sprintf("%s%s (%s)\n", dimStyle.Render("固定代理: "), acc.Proxy.NodeName, endpoint))
+		}
+	}
 	if reason := m.bestReason[acc.ID]; reason != "" {
 		p.WriteString(dimStyle.Render("推荐评估: ") + reason + "\n")
 	}

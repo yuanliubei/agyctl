@@ -12,17 +12,18 @@ import (
 )
 
 type lsAccountJSON struct {
-	ID              string      `json:"id"`
-	Alias           string      `json:"alias"`
-	Email           string      `json:"email"`
-	Plan            string      `json:"plan"`
-	Note            string      `json:"note,omitempty"`
-	Active          bool        `json:"active"`
-	SignedIn        bool        `json:"signed_in"`
-	FiveHour        string      `json:"five_hour"`
-	Weekly          string      `json:"weekly"`
-	LastQuotaAt     *time.Time  `json:"last_quota_at,omitempty"`
-	Last3Switches   []time.Time `json:"last_3_switches"`
+	ID            string              `json:"id"`
+	Alias         string              `json:"alias"`
+	Email         string              `json:"email"`
+	Plan          string              `json:"plan"`
+	Note          string              `json:"note,omitempty"`
+	Active        bool                `json:"active"`
+	SignedIn      bool                `json:"signed_in"`
+	Proxy         *store.ProxyBinding `json:"proxy,omitempty"`
+	FiveHour      string              `json:"five_hour"`
+	Weekly        string              `json:"weekly"`
+	LastQuotaAt   *time.Time          `json:"last_quota_at,omitempty"`
+	Last3Switches []time.Time         `json:"last_3_switches"`
 }
 
 func newLsCmd(app *App) *cobra.Command {
@@ -58,6 +59,7 @@ func newLsCmd(app *App) *cobra.Command {
 						Note:          acc.Note,
 						Active:        acc.ID == st.ActiveAccountID,
 						SignedIn:      acc.SignedIn,
+						Proxy:         acc.Proxy,
 						FiveHour:      f5,
 						Weekly:        f7,
 						LastQuotaAt:   acc.LastQuotaAt,
@@ -73,7 +75,7 @@ func newLsCmd(app *App) *cobra.Command {
 			}
 
 			tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, " \tALIAS\tEMAIL\tPLAN\t5H (RESET)\t7D (RESET)\tLAST QUOTA\tLAST 3 SWITCHES")
+			fmt.Fprintln(tw, " \tALIAS\tEMAIL\tPLAN\tPROXY\t5H (RESET)\t7D (RESET)\tLAST QUOTA\tLAST 3 SWITCHES")
 			for i := range st.Accounts {
 				acc := &st.Accounts[i]
 				mark := " "
@@ -96,11 +98,12 @@ func newLsCmd(app *App) *cobra.Command {
 				}
 				lastQ := formatRelativeAgo(acc.LastQuotaAt, now)
 				last3 := formatLastNSwitches(acc, 3)
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 					mark,
 					acc.Alias,
 					maskEmail(acc.Email, fullEmail),
 					plan,
+					formatAccountProxyShort(acc),
 					f5,
 					f7,
 					lastQ,
@@ -136,6 +139,7 @@ func newCurrentCmd(app *App) *cobra.Command {
 			fiveH, weekly, isShared := acc.PrimaryBuckets()
 			fmt.Printf("当前账号: %s (%s)\n", acc.Alias, acc.Email)
 			fmt.Printf("套餐类型: %s\n", acc.Plan)
+			fmt.Printf("代理绑定: %s\n", formatAccountProxyFull(acc))
 			if isShared {
 				fmt.Println("额度信息: Workspace / Shared（无 5h 限额）")
 			} else {

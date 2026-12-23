@@ -28,6 +28,41 @@ type QuotaSnapshot struct {
 	RawSummary  string       `json:"raw_summary,omitempty"`
 }
 
+// ProxyMode 定义账号级代理绑定模式。
+const (
+	ProxyModeInherit      = "inherit"
+	ProxyModeDirect       = "direct"
+	ProxyModeNode         = "node"
+	DefaultProxyPortStart = 28101
+)
+
+// ProxyBinding 描述账号绑定的代理模式与固定本地端口（不含任何上游节点密钥）。
+type ProxyBinding struct {
+	Mode           string `json:"mode"`                      // "" | "inherit" | "direct" | "node"
+	NodeID         string `json:"node_id,omitempty"`         // proxies.json 中的节点 ID
+	NodeName       string `json:"node_name,omitempty"`       // 节点展示名缓存
+	LocalPort      int    `json:"local_port,omitempty"`      // 托管内核分配的固定回环端口
+	PassthroughURL string `json:"passthrough_url,omitempty"` // 仅用于本机无密 HTTP/SOCKS5 直透
+}
+
+// EffectiveMode 返回归一化后的代理模式。
+func (b *ProxyBinding) EffectiveMode() string {
+	if b == nil || b.Mode == "" {
+		return ProxyModeInherit
+	}
+	return b.Mode
+}
+
+// ActiveProxy 是写入 active.json 的轻量脱敏代理指针（绝不存节点密码、UUID 或私钥）。
+type ActiveProxy struct {
+	Mode      string   `json:"mode"`
+	NodeID    string   `json:"node_id,omitempty"`
+	NodeName  string   `json:"node_name,omitempty"`
+	ProxyURL  string   `json:"proxy_url,omitempty"`
+	LocalPort int      `json:"local_port,omitempty"`
+	NoProxy   []string `json:"no_proxy,omitempty"`
+}
+
 // Account 表示一个受 agyctl 管理的独立隔离 Antigravity 账号。
 type Account struct {
 	ID            string         `json:"id"`
@@ -42,6 +77,7 @@ type Account struct {
 	LastQuotaAt   *time.Time     `json:"last_quota_at,omitempty"`
 	Quota         *QuotaSnapshot `json:"quota,omitempty"`
 	SwitchHistory []time.Time    `json:"switch_history,omitempty"` // 升序记录切换到该账号的时间
+	Proxy         *ProxyBinding  `json:"proxy,omitempty"`          // 账号专属固定代理绑定
 }
 
 // LastNSwitches 返回最近 N 次切换到该账号的时间（按时间倒序，最新在前）。
@@ -118,12 +154,14 @@ const (
 	StrategyWeekly BestStrategy = "weekly"
 )
 
-// Settings 保存工具的风控克制参数。
+// Settings 保存工具的风控克制参数与代理端口段设置。
 type Settings struct {
 	QuotaCooldownMinutes    int          `json:"quota_cooldown_minutes"`
 	SwitchWarnWindowMinutes int          `json:"switch_warn_window_minutes"`
 	SwitchWarnThreshold     int          `json:"switch_warn_threshold"`
 	BestStrategy            BestStrategy `json:"best_strategy,omitempty"`
+	ProxyPortStart          int          `json:"proxy_port_start,omitempty"`
+	NoProxyExtra            []string     `json:"no_proxy_extra,omitempty"`
 }
 
 // State 是 ~/.config/agyctl/state.json 的完整持久化结构。
@@ -135,21 +173,22 @@ type State struct {
 	Settings        Settings      `json:"settings"`
 }
 
-// ActivePointer 是 ~/.config/agyctl/active.json 的轻量镜像，供 Paseo 桥接插件与 shell prompt 毫秒级读取。
+// ActivePointer 是 ~/.config/agyctl/active.json 的轻量镜像，供 Paseo 桥接插件、agy shim 与 shell prompt 毫秒级读取。
 type ActivePointer struct {
-	AccountID     string     `json:"account_id"`
-	Alias         string     `json:"alias"`
-	Email         string     `json:"email,omitempty"`
-	Plan          string     `json:"plan,omitempty"`
-	ProfileHome   string     `json:"profile_home"`
-	ProfileCLIDir string     `json:"profile_cli_dir"`
-	SwitchedAt    time.Time  `json:"switched_at"`
-	FiveHourPct   *int       `json:"five_hour_pct,omitempty"`
-	WeeklyPct     *int       `json:"weekly_pct,omitempty"`
-	FiveHourReset string     `json:"five_hour_reset,omitempty"`
-	WeeklyReset   string     `json:"weekly_reset,omitempty"`
-	IsShared      bool       `json:"is_shared,omitempty"`
-	LastQuotaAt   *time.Time `json:"last_quota_at,omitempty"`
+	AccountID     string       `json:"account_id"`
+	Alias         string       `json:"alias"`
+	Email         string       `json:"email,omitempty"`
+	Plan          string       `json:"plan,omitempty"`
+	ProfileHome   string       `json:"profile_home"`
+	ProfileCLIDir string       `json:"profile_cli_dir"`
+	SwitchedAt    time.Time    `json:"switched_at"`
+	FiveHourPct   *int         `json:"five_hour_pct,omitempty"`
+	WeeklyPct     *int         `json:"weekly_pct,omitempty"`
+	FiveHourReset string       `json:"five_hour_reset,omitempty"`
+	WeeklyReset   string       `json:"weekly_reset,omitempty"`
+	IsShared      bool         `json:"is_shared,omitempty"`
+	LastQuotaAt   *time.Time   `json:"last_quota_at,omitempty"`
+	Proxy         *ActiveProxy `json:"proxy,omitempty"`
 }
 
 // BestCandidate 表示智能推荐排序后的单个候选账号。

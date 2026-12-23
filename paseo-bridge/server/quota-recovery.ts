@@ -3,24 +3,63 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { quotaCardKind, quotaOptionsRpc, switchQuotaAccountRpc } from "../shared/quota-recovery";
-import { agyctlHome, isAntigravityProvider, readActivePointer, type ActivePointer, type PaseoApiLike } from "./bridge";
+import {
+  agyctlHome,
+  isAntigravityProvider,
+  mergeNoProxyList,
+  readActivePointer,
+  type ActivePointer,
+  type ActiveProxy,
+  type PaseoApiLike,
+} from "./bridge";
 
 const accountMetadataKey = "agyctl-bridge.session-account";
 
 type Bucket = { window: string; remaining_fraction?: number };
+type ProxyBinding = {
+  mode?: string;
+  node_id?: string;
+  node_name?: string;
+  local_port?: number;
+  passthrough_url?: string;
+};
 type Account = {
   id: string;
   alias: string;
   signed_in: boolean;
   last_quota_at?: string;
   quota?: { groups?: { name: string; buckets?: Bucket[] }[] };
+  proxy?: ProxyBinding;
+};
+type StateDoc = {
+  accounts?: Account[];
+  settings?: { no_proxy_extra?: string[] };
 };
 
+async function readState(): Promise<StateDoc> {
+  return JSON.parse(await fs.readFile(path.join(agyctlHome(), "state.json"), "utf8")) as StateDoc;
+}
+
 async function accounts(): Promise<Account[]> {
-  const state = JSON.parse(await fs.readFile(path.join(agyctlHome(), "state.json"), "utf8")) as {
-    accounts?: Account[];
-  };
-  return state.accounts ?? [];
+  return (await readState()).accounts ?? [];
+}
+
+function resolveAccountProxy(binding: ProxyBinding | undefined, noProxyExtra?: string[]): ActiveProxy | undefined {
+  if (!binding || !binding.mode || binding.mode === "inherit") return undefined;
+  if (binding.mode === "direct") return { mode: "direct" };
+  if (binding.mode === "node") {
+    const proxyUrl = binding.passthrough_url?.trim() || (binding.local_port && binding.local_port > 0 ? `http://127.0.0.1:${binding.local_port}` : "");
+    if (!proxyUrl) return undefined;
+    return {
+      mode: "node",
+      node_id: binding.node_id,
+      node_name: binding.node_name,
+      proxy_url: proxyUrl,
+      local_port: binding.local_port,
+      no_proxy: mergeNoProxyList(noProxyExtra),
+    };
+  }
+  return undefined;
 }
 
 // 只匹配明确的个人额度提示。通用 429、模型限流和授权错误不触发。
@@ -71,7 +110,8 @@ export function cachedCandidates(list: Account[], current: string, model: string
 }
 
 async function profileOf(id: string): Promise<ActivePointer> {
-  const account = (await accounts()).find((item) => item.id === id && item.signed_in);
+  const state = await readState();
+  const account = (state.accounts ?? []).find((item) => item.id === id && item.signed_in);
   if (!account || !/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error("备用账号已退出登录或被移除");
   const home = path.join(agyctlHome(), "profiles", id, "home");
   if (!(await fs.stat(home).catch(() => null))?.isDirectory()) throw new Error("备用账号的隔离目录不存在");
@@ -80,6 +120,7 @@ async function profileOf(id: string): Promise<ActivePointer> {
     alias: account.alias,
     profile_home: home,
     profile_cli_dir: path.join(home, ".gemini", "antigravity-cli"),
+    proxy: resolveAccountProxy(account.proxy, state.settings?.no_proxy_extra),
   };
 }
 

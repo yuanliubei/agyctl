@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
-  buildSessionEnv,
+  applySessionEnv,
+  ensureSessionProxyReady,
   isAntigravityProvider,
   readActivePointer,
   startBridgeServer,
@@ -44,15 +45,13 @@ export default function contribute(server: PluginServerContext) {
       return undefined;
     }
     const profile = await sessionProfile(active, request.metadata[accountMetadataKey]);
+    await ensureSessionProxyReady(profile);
     if (request.agentId && request.purpose === "interactive") {
       agentAccountMap.set(request.agentId, profile.account_id);
     }
     return {
       ...request,
-      env: {
-        ...request.env,
-        ...buildSessionEnv(profile, request.env),
-      },
+      env: applySessionEnv(profile, request.env),
     };
   });
 

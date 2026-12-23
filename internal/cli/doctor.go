@@ -90,18 +90,27 @@ func newDoctorCmd(app *App) *cobra.Command {
 						notes = append(notes, "隔离目录与凭证文件正常")
 					}
 					if checkLogin && runner != nil && hr.TokenFilePresent {
-						lCtx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
-						ok, msg, lErr := runner.LoginStatus(lCtx, pHome)
-						cancel()
-						if lErr != nil || !ok {
+						activeProxy, pErr := app.ResolveAccountProxy(cmd.Context(), st, acc)
+						if pErr != nil {
 							status = "fail"
-							if msg == "" && lErr != nil {
-								msg = lErr.Error()
-							}
-							notes = append(notes, fmt.Sprintf("agy login --status 异常: %s", msg))
+							notes = append(notes, pErr.Error())
 						} else {
-							notes = append(notes, "agy login --status=OK")
+							lCtx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+							ok, msg, lErr := runner.LoginStatusWithProxy(lCtx, pHome, activeProxy)
+							cancel()
+							if lErr != nil || !ok {
+								status = "fail"
+								if msg == "" && lErr != nil {
+									msg = lErr.Error()
+								}
+								notes = append(notes, fmt.Sprintf("agy login --status 异常: %s", msg))
+							} else {
+								notes = append(notes, "agy login --status=OK")
+							}
 						}
+					}
+					if acc.Proxy != nil && acc.Proxy.EffectiveMode() != store.ProxyModeInherit {
+						notes = append(notes, "代理="+formatAccountProxyShort(acc))
 					}
 					checks = append(checks, doctorCheck{
 						Name:   "account:" + acc.Alias,
@@ -145,6 +154,71 @@ func newDoctorCmd(app *App) *cobra.Command {
 					Name:   "paseo-plugin-conflict",
 					Status: "ok",
 					Detail: "未检测到与 agyctl-bridge 冲突的多账号插件",
+				})
+			}
+
+			// 6. 检查固定代理内核、绑定端口与 agy shim 接管状态
+			if st != nil {
+				cat, _ := app.ProxyStore.Load()
+				pStat := app.ProxyRuntime.Status(st, cat)
+				switch {
+				case !pStat.NeedsManaged && len(pStat.Ports) == 0:
+					detail := "未绑定账号固定节点（零额外代理进程）"
+					if pStat.KernelFound {
+						detail += fmt.Sprintf("；已探测内核 %s", pStat.KernelPath)
+					}
+					checks = append(checks, doctorCheck{
+						Name:   "proxy-runtime",
+						Status: "ok",
+						Detail: detail,
+					})
+				default:
+					down := 0
+					for _, ps := range pStat.Ports {
+						if !ps.Listening {
+							down++
+						}
+					}
+					if down > 0 {
+						checks = append(checks, doctorCheck{
+							Name:   "proxy-runtime",
+							Status: "fail",
+							Detail: fmt.Sprintf("%d/%d 个账号固定代理端口未监听（Fail-Closed 会拦截启动；请运行 `agyctl proxy up`）", down, len(pStat.Ports)),
+						})
+					} else {
+						detail := fmt.Sprintf("运行正常（PID=%d，%d 个固定端口均监听中）", pStat.PID, len(pStat.Ports))
+						if !pStat.NeedsManaged {
+							detail = fmt.Sprintf("直透代理正常（%d 个端口均监听中）", len(pStat.Ports))
+						} else if pStat.ConfigChanged {
+							detail += "；配置有变更，建议运行 `agyctl proxy up`"
+						}
+						checks = append(checks, doctorCheck{
+							Name:   "proxy-runtime",
+							Status: "ok",
+							Detail: detail,
+						})
+					}
+				}
+			}
+
+			shimStat := inspectShimStatus(app)
+			if shimStat.Installed && shimStat.InPathFirst {
+				checks = append(checks, doctorCheck{
+					Name:   "agy-shim",
+					Status: "ok",
+					Detail: fmt.Sprintf("已接管终端 `agy`（%s -> %s）", shimStat.ShimPath, shimStat.RealAgyPath),
+				})
+			} else if shimStat.Installed {
+				checks = append(checks, doctorCheck{
+					Name:   "agy-shim",
+					Status: "warn",
+					Detail: fmt.Sprintf("已安装 %s，但 PATH 中未排在真实 agy 之前（重新打开终端或运行 `agyctl shim status` 查看）", shimStat.ShimPath),
+				})
+			} else {
+				checks = append(checks, doctorCheck{
+					Name:   "agy-shim",
+					Status: "ok",
+					Detail: "未安装终端 `agy` 接管（如需直接敲 `agy` 自动带账号+代理，运行 `agyctl shim install`）",
 				})
 			}
 

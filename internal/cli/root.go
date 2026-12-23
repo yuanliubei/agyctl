@@ -1,31 +1,35 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 
 	"agyctl/internal/agy"
 	"agyctl/internal/bridge"
 	"agyctl/internal/profile"
+	"agyctl/internal/proxy"
 	"agyctl/internal/store"
 
 	"github.com/spf13/cobra"
 )
 
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // App 聚合各层依赖，供所有子命令复用。
 type App struct {
 	HomeDir    string
 	JSONOutput bool
 
-	Store   *store.Store
-	Profile *profile.Manager
-	Bridge  *bridge.Client
-	runner  *agy.Runner
+	Store        *store.Store
+	Profile      *profile.Manager
+	Bridge       *bridge.Client
+	ProxyStore   *proxy.Store
+	ProxyRuntime *proxy.RuntimeManager
+	runner       *agy.Runner
 }
 
-// Init 初始化本地状态存储、隔离目录管理器与桥接客户端（不强制要求 agy 存在，确保纯本地命令立即可用）。
+// Init 初始化本地状态存储、隔离目录管理器、代理节点库与桥接客户端（不强制要求 agy 存在，确保纯本地命令立即可用）。
 func (a *App) Init() error {
 	if a.Store != nil {
 		return nil
@@ -41,7 +45,24 @@ func (a *App) Init() error {
 	a.Store = st
 	a.Profile = pm
 	a.Bridge = bridge.NewClient(st.SocketPath())
+	a.ProxyStore = proxy.NewStore(st.ProxiesPath())
+	a.ProxyRuntime = proxy.NewRuntimeManager(st.RuntimeDir())
 	return nil
+}
+
+// ResolveAccountProxy 校验并确保指定账号绑定的代理处于就绪状态（Fail-Closed）。
+func (a *App) ResolveAccountProxy(ctx context.Context, st *store.State, acc *store.Account) (*store.ActiveProxy, error) {
+	if acc == nil || acc.Proxy == nil || acc.Proxy.EffectiveMode() == store.ProxyModeInherit {
+		return nil, nil
+	}
+	if acc.Proxy.EffectiveMode() == store.ProxyModeDirect {
+		return &store.ActiveProxy{Mode: store.ProxyModeDirect}, nil
+	}
+	cat, err := a.ProxyStore.Load()
+	if err != nil {
+		return nil, fmt.Errorf("读取代理节点库失败: %w", err)
+	}
+	return a.ProxyRuntime.EnsureAccountProxyReady(ctx, st, cat, acc)
 }
 
 // Runner 延迟初始化官方 agy 调用器。
@@ -94,6 +115,9 @@ func NewRootCmd() *cobra.Command {
 		newQuotaCmd(app),
 		newRefreshCmd(app),
 		newExecCmd(app),
+		newProxyCmd(app),
+		newShimCmd(app),
+		newShimExecCmd(app),
 		newRmCmd(app),
 		newDoctorCmd(app),
 		newPromptCmd(app),

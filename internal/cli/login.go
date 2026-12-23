@@ -97,7 +97,19 @@ func loginAccountFlow(ctx context.Context, app *App, opts loginOptions) error {
 		return fmt.Errorf("初始化隔离 HOME 失败: %w", err)
 	}
 
+	var activeProxy *store.ActiveProxy
+	if existing != nil {
+		activeProxy, err = app.ResolveAccountProxy(ctx, st, existing)
+		if err != nil {
+			cleanupOrphan()
+			return err
+		}
+	}
+
 	fmt.Printf("正在独立隔离目录中启动官方 `agy login --no-browser`...\n")
+	if activeProxy != nil && activeProxy.Mode == store.ProxyModeNode {
+		fmt.Printf("代理节点：%s (%s)\n", activeProxy.NodeName, activeProxy.ProxyURL)
+	}
 	if opts.ExpectedEmail != "" {
 		fmt.Printf("提示：请在浏览器中使用账号 %s 完成授权，并将授权码粘贴回终端。\n", opts.ExpectedEmail)
 	} else {
@@ -105,7 +117,7 @@ func loginAccountFlow(ctx context.Context, app *App, opts loginOptions) error {
 	}
 	fmt.Println()
 
-	if err := runner.LoginInteractive(ctx, profileHome); err != nil {
+	if err := runner.LoginInteractiveWithProxy(ctx, profileHome, activeProxy); err != nil {
 		cleanupOrphan()
 		return fmt.Errorf("官方 agy login 执行失败: %w", err)
 	}
@@ -160,6 +172,7 @@ func loginAccountFlow(ctx context.Context, app *App, opts loginOptions) error {
 		acc.SwitchHistory = existing.SwitchHistory
 		acc.LastQuotaAt = existing.LastQuotaAt
 		acc.Quota = existing.Quota
+		acc.Proxy = existing.Proxy
 		if acc.Note == "" {
 			acc.Note = existing.Note
 		}
@@ -174,7 +187,7 @@ func loginAccountFlow(ctx context.Context, app *App, opts loginOptions) error {
 	if !opts.NoQuota {
 		fmt.Println("\n正在通过官方 `agy usage --json` 获取初始额度...")
 		qCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		snap, plan, qErr := runner.Usage(qCtx, profileHome)
+		snap, plan, _, qErr := runner.UsageWithJSONAndProxy(qCtx, profileHome, activeProxy)
 		cancel()
 		if qErr != nil {
 			fmt.Printf("警告：首次额度查询失败（可稍后运行 `agyctl quota %s --refresh`）：%v\n", acc.Alias, qErr)

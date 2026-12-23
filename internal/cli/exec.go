@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -33,19 +34,19 @@ func newExecCmd(app *App) *cobra.Command {
 			if len(subArgs) == 0 {
 				return errors.New("请提供要执行的命令，例如: agyctl exec pro2 -- agy usage")
 			}
-			return runInProfile(cmd, app, acc, subArgs)
+			return runInProfile(cmd, app, st, acc, subArgs)
 		},
 	}
 	cmd.Flags().SetInterspersed(false)
 	return cmd
 }
 
-func runInProfile(cmd *cobra.Command, app *App, acc *store.Account, subArgs []string) error {
-	runner, profileHome, err := prepareProfile(app, acc)
+func runInProfile(cmd *cobra.Command, app *App, st *store.State, acc *store.Account, subArgs []string) error {
+	runner, profileHome, activeProxy, err := prepareProfile(cmd.Context(), app, st, acc)
 	if err != nil {
 		return err
 	}
-	code, err := runner.ExecInteractive(cmd.Context(), profileHome, subArgs)
+	code, err := runner.ExecInteractiveWithProxy(cmd.Context(), profileHome, subArgs, activeProxy)
 	if err != nil && code == 0 {
 		return err
 	}
@@ -55,18 +56,28 @@ func runInProfile(cmd *cobra.Command, app *App, acc *store.Account, subArgs []st
 	return nil
 }
 
-func prepareProfile(app *App, acc *store.Account) (*agy.Runner, string, error) {
+func prepareProfile(ctx context.Context, app *App, st *store.State, acc *store.Account) (*agy.Runner, string, *store.ActiveProxy, error) {
 	if !acc.SignedIn {
-		return nil, "", fmt.Errorf("账号 %s 未登录，请先运行 `agyctl login %s`", acc.Alias, acc.Alias)
+		return nil, "", nil, fmt.Errorf("账号 %s 未登录，请先运行 `agyctl login %s`", acc.Alias, acc.Alias)
 	}
 	runner, err := app.Runner()
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	profileHome := app.Store.ProfileHome(acc.ID)
 	if err := app.Profile.Ensure(profileHome); err != nil {
-		return nil, "", fmt.Errorf("同步隔离目录失败: %w", err)
+		return nil, "", nil, fmt.Errorf("同步隔离目录失败: %w", err)
+	}
+	if st == nil {
+		st, err = app.Store.Load()
+		if err != nil {
+			return nil, "", nil, err
+		}
+	}
+	activeProxy, err := app.ResolveAccountProxy(ctx, st, acc)
+	if err != nil {
+		return nil, "", nil, err
 	}
 
-	return runner, profileHome, nil
+	return runner, profileHome, activeProxy, nil
 }

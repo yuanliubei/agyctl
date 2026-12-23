@@ -110,6 +110,12 @@ func newUseCmd(app *App) *cobra.Command {
 				return fmt.Errorf("同步隔离目录失败: %w", err)
 			}
 
+			// 若目标账号绑定了固定节点，切号时立刻确保对应本地代理端口就绪（Fail-Closed）。
+			activeProxy, err := app.ResolveAccountProxy(cmd.Context(), st, target)
+			if err != nil {
+				return err
+			}
+
 			switched, err := store.RecordSwitch(st, target.ID, reason, now)
 			if err != nil {
 				return err
@@ -119,6 +125,14 @@ func newUseCmd(app *App) *cobra.Command {
 			}
 
 			fmt.Printf("已切换默认账号 -> %s (%s)\n", switched.Alias, switched.Email)
+			if activeProxy != nil {
+				switch activeProxy.Mode {
+				case store.ProxyModeNode:
+					fmt.Printf("固定代理节点 -> %s (%s)\n", activeProxy.NodeName, activeProxy.ProxyURL)
+				case store.ProxyModeDirect:
+					fmt.Println("代理策略 -> direct（强制直连，清空宿主机代理变量）")
+				}
+			}
 
 			shouldReload := reload && !noReload
 			if shouldReload {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"agyctl/internal/proxy"
 	"agyctl/internal/store"
 )
 
@@ -65,12 +66,41 @@ func syncPaseoCatalog(ctx context.Context, st *store.Store) (bool, error) {
 		return false, errors.New("当前账号缺少隔离目录")
 	}
 	env := configObject(provider, "env")
-	if env["HOME"] != active.ProfileHome ||
-		env["ANTIGRAVITY_HOME"] != active.ProfileCLIDir ||
-		env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] != "1" {
-		env["HOME"] = active.ProfileHome
-		env["ANTIGRAVITY_HOME"] = active.ProfileCLIDir
-		env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+	changed := false
+	setEnv := func(k, v string) {
+		if env[k] != v {
+			env[k] = v
+			changed = true
+		}
+	}
+	delEnv := func(k string) {
+		if _, ok := env[k]; ok {
+			delete(env, k)
+			changed = true
+		}
+	}
+
+	setEnv("HOME", active.ProfileHome)
+	setEnv("ANTIGRAVITY_HOME", active.ProfileCLIDir)
+	setEnv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+
+	if active.Proxy != nil && active.Proxy.Mode == store.ProxyModeNode && strings.TrimSpace(active.Proxy.ProxyURL) != "" {
+		for _, k := range proxy.ProxyEnvKeys {
+			setEnv(k, active.Proxy.ProxyURL)
+		}
+		existingNoProxy, _ := env["NO_PROXY"].(string)
+		existingLowerNoProxy, _ := env["no_proxy"].(string)
+		merged := store.MergeNoProxyList([]string{existingNoProxy, existingLowerNoProxy}, active.Proxy.NoProxy)
+		noProxyStr := strings.Join(merged, ",")
+		setEnv("NO_PROXY", noProxyStr)
+		setEnv("no_proxy", noProxyStr)
+	} else {
+		for _, k := range proxy.ProxyEnvKeys {
+			delEnv(k)
+		}
+	}
+
+	if changed {
 		if err := writePaseoCatalogConfig(configPath, original, config); err != nil {
 			return false, err
 		}

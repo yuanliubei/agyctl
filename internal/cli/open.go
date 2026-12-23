@@ -28,7 +28,7 @@ func newOpenCmd(app *App) *cobra.Command {
 			if err != nil || acc == nil {
 				return err
 			}
-			return runInProfile(cmd, app, acc, []string{"agy"})
+			return runInProfile(cmd, app, nil, acc, []string{"agy"})
 		},
 	}
 	cmd.Flags().BoolVar(&current, "current", false, "直接使用当前默认账号")
@@ -95,7 +95,7 @@ func selectAccount(app *App, args []string, interactive bool, action string) (*s
 }
 
 func queryUsage(cmd *cobra.Command, app *App, acc *store.Account) error {
-	runner, home, err := prepareProfile(app, acc)
+	runner, home, activeProxy, err := prepareProfile(cmd.Context(), app, nil, acc)
 	if err != nil {
 		return err
 	}
@@ -104,7 +104,7 @@ func queryUsage(cmd *cobra.Command, app *App, acc *store.Account) error {
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 	defer cancel()
-	snap, plan, raw, err := runner.UsageWithJSON(ctx, home)
+	snap, plan, raw, err := runner.UsageWithJSONAndProxy(ctx, home, activeProxy)
 	if err != nil {
 		return err
 	}

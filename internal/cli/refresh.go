@@ -219,12 +219,20 @@ func executeSafeRefresh(ctx context.Context, app *App, st *store.State, targets 
 			continue
 		}
 
+		activeProxy, pErr := app.ResolveAccountProxy(ctx, st, acc)
+		if pErr != nil {
+			item.Status = "error"
+			item.Note = pErr.Error()
+			results = append(results, item)
+			continue
+		}
+
 		if !opts.Quiet {
 			fmt.Fprintf(os.Stderr, "[%d/%d] 正在通过官方 `agy usage --json` 刷新 %s...\n", idx+1, len(targets), acc.Alias)
 		}
 
 		qCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		snap, plan, qErr := runner.Usage(qCtx, profileHome)
+		snap, plan, _, qErr := runner.UsageWithJSONAndProxy(qCtx, profileHome, activeProxy)
 		cancel()
 		queriedCount++
 

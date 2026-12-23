@@ -1,11 +1,33 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
-export const PLUGIN_VERSION = "0.1.0";
+const execFileAsync = promisify(execFile);
+
+export const PLUGIN_VERSION = "0.2.0";
 const FAKE_SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
+export const PROXY_ENV_KEYS = [
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+] as const;
+
+export interface ActiveProxy {
+  mode: "inherit" | "direct" | "node" | string;
+  node_id?: string;
+  node_name?: string;
+  proxy_url?: string;
+  local_port?: number;
+  no_proxy?: string[];
+}
 
 export interface ActivePointer {
   account_id: string;
@@ -15,6 +37,7 @@ export interface ActivePointer {
   switched_at?: string;
   profile_home: string;
   profile_cli_dir: string;
+  proxy?: ActiveProxy;
 }
 
 export type PaseoApiLike = PluginHandlerContext["paseo"];
@@ -55,16 +78,134 @@ export async function readActivePointer(): Promise<ActivePointer | null> {
   }
 }
 
-export function buildSessionEnv(
+export function mergeNoProxyList(...groups: Array<string | string[] | undefined>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (raw: string) => {
+    for (const part of raw.split(",")) {
+      const item = part.trim();
+      if (!item) continue;
+      const key = item.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+  };
+  add("127.0.0.1,localhost,::1");
+  for (const g of groups) {
+    if (!g) continue;
+    if (Array.isArray(g)) {
+      for (const item of g) add(item);
+    } else {
+      add(g);
+    }
+  }
+  return out;
+}
+
+export function applySessionEnv(
   active: ActivePointer,
   currentEnv: Readonly<Record<string, string>> | undefined,
 ): Record<string, string> {
-  return {
+  const next: Record<string, string> = {
+    ...(currentEnv ?? {}),
     HOME: active.profile_home,
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
     SSH_CONNECTION: currentEnv?.SSH_CONNECTION || FAKE_SSH_CONNECTION,
     ANTIGRAVITY_HOME: active.profile_cli_dir,
   };
+  const proxy = active.proxy;
+  if (proxy?.mode === "direct") {
+    for (const key of PROXY_ENV_KEYS) {
+      delete next[key];
+    }
+  } else if (proxy?.mode === "node" && proxy.proxy_url?.trim()) {
+    const url = proxy.proxy_url.trim();
+    for (const key of PROXY_ENV_KEYS) {
+      next[key] = url;
+    }
+    const merged = mergeNoProxyList(next.NO_PROXY, next.no_proxy, proxy.no_proxy).join(",");
+    next.NO_PROXY = merged;
+    next.no_proxy = merged;
+  }
+  return next;
+}
+
+export function buildSessionEnv(
+  active: ActivePointer,
+  currentEnv: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+  return applySessionEnv(active, currentEnv);
+}
+
+export async function probeTcpEndpoint(host: string, port: number, timeoutMs = 400): Promise<boolean> {
+  if (!host || !Number.isInteger(port) || port <= 0) return false;
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host, port });
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+  });
+}
+
+function parseProxyHostPort(proxy: ActiveProxy): { host: string; port: number } | null {
+  if (proxy.proxy_url) {
+    try {
+      const u = new URL(proxy.proxy_url);
+      const port = Number(u.port || (u.protocol === "https:" ? 443 : u.protocol.startsWith("socks") ? 1080 : 80));
+      if (u.hostname && port > 0) return { host: u.hostname, port };
+    } catch {
+      return null;
+    }
+  }
+  if (proxy.local_port && proxy.local_port > 0) {
+    return { host: "127.0.0.1", port: proxy.local_port };
+  }
+  return null;
+}
+
+async function tryStartManagedProxy(): Promise<void> {
+  const candidates = [
+    process.env.AGYCTL_BIN?.trim(),
+    path.join(os.homedir(), ".local", "bin", "agyctl"),
+    "agyctl",
+  ].filter((v): v is string => Boolean(v));
+  for (const bin of candidates) {
+    try {
+      await execFileAsync(bin, ["proxy", "up"], {
+        timeout: 10_000,
+        env: { ...process.env, AGYCTL_HOME: agyctlHome() },
+      });
+      return;
+    } catch {
+      // 尝试下一个候选路径
+    }
+  }
+}
+
+export async function ensureSessionProxyReady(active: ActivePointer): Promise<void> {
+  const proxy = active.proxy;
+  if (!proxy || proxy.mode !== "node") return;
+  const target = parseProxyHostPort(proxy);
+  if (!target) {
+    throw new Error(`账号 ${active.alias} 的固定代理配置无效（Fail-Closed 已阻止启动）`);
+  }
+  if (await probeTcpEndpoint(target.host, target.port)) return;
+  if (proxy.local_port && proxy.local_port > 0) {
+    await tryStartManagedProxy();
+    if (await probeTcpEndpoint(target.host, target.port, 600)) return;
+  }
+  const label = proxy.node_name || proxy.proxy_url || `127.0.0.1:${proxy.local_port}`;
+  throw new Error(
+    `账号 ${active.alias} 绑定的代理节点 ${label} 未就绪（Fail-Closed 已拦截启动以防泄露本机 IP，请运行 agyctl proxy up）`,
+  );
 }
 
 function isBusy(agent: AgentSummary): boolean {

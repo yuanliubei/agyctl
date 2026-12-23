@@ -74,14 +74,16 @@ func newRmCmd(app *App) *cobra.Command {
 			profileHome := app.Store.ProfileHome(acc.ID)
 			if !noLogout && acc.SignedIn {
 				if runner, rErr := app.Runner(); rErr == nil {
+					activeProxy, _ := app.ResolveAccountProxy(cmd.Context(), st, acc)
 					lCtx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
-					if err := runner.Logout(lCtx, profileHome); err != nil {
+					if err := runner.LogoutWithProxy(lCtx, profileHome, activeProxy); err != nil {
 						fmt.Printf("警告：执行 agy logout 失败（将继续清理本地隔离目录）: %v\n", err)
 					}
 					cancel()
 				}
 			}
 
+			hadManagedProxy := acc.Proxy != nil && acc.Proxy.EffectiveMode() == store.ProxyModeNode && acc.Proxy.LocalPort > 0
 			if err := profile.SafeRemove(app.Store.ProfileRoot(acc.ID)); err != nil {
 				return fmt.Errorf("清理隔离目录失败: %w", err)
 			}
@@ -92,6 +94,11 @@ func newRmCmd(app *App) *cobra.Command {
 			}
 			if err := app.Store.Save(st); err != nil {
 				return err
+			}
+			if hadManagedProxy {
+				if cat, cErr := app.ProxyStore.Load(); cErr == nil {
+					_ = app.ProxyRuntime.EnsureRunning(cmd.Context(), st, cat)
+				}
 			}
 
 			fmt.Printf("已删除账号: %s (%s)\n", removed.Alias, removed.Email)
