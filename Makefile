@@ -11,19 +11,21 @@ test:
 	go test -v ./...
 
 install: build
-	mkdir -p $(INSTALL_DIR)
-	cp bin/$(BIN_NAME) $(INSTALL_DIR)/$(BIN_NAME)
-	chmod 755 $(INSTALL_DIR)/$(BIN_NAME)
+	mkdir -p "$(INSTALL_DIR)"
+	@temp_bin=$$(mktemp "$(INSTALL_DIR)/.agyctl-XXXXXX") && \
+		trap 'rm -f "$$temp_bin"' EXIT && \
+		install -m 755 "bin/$(BIN_NAME)" "$$temp_bin" && \
+		mv -f "$$temp_bin" "$(INSTALL_DIR)/$(BIN_NAME)"
 	@echo "Installed $(INSTALL_DIR)/$(BIN_NAME)"
 
 bridge-deps:
-	cd paseo-bridge && npm install
+	cd paseo-bridge && npm ci
 
 bridge-check:
 	cd paseo-bridge && npm run typecheck
 
 bridge-install: bridge-deps bridge-check
-	paseo plugin install $(CURDIR)/paseo-bridge
+	paseo plugin install "$(CURDIR)/paseo-bridge"
 
 clean:
 	rm -rf bin

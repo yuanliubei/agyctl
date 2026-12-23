@@ -122,6 +122,12 @@ func newUseCmd(app *App) *cobra.Command {
 
 			shouldReload := reload && !noReload
 			if shouldReload {
+				synced, err := syncPaseoCatalog(cmd.Context(), app.Store)
+				if err != nil {
+					fmt.Printf("警告：Paseo 全局模型列表同步失败: %v\n", err)
+				} else if synced {
+					fmt.Println("已同步 Paseo 全局模型列表。")
+				}
 				triggerPaseoReload(cmd.Context(), app, agentID, switched.Alias)
 			}
 			return nil
@@ -130,8 +136,8 @@ func newUseCmd(app *App) *cobra.Command {
 
 	cmd.Flags().BoolVar(&useBest, "best", false, "按本地缓存额度智能推荐并切换最优账号（需确认）")
 	cmd.Flags().StringVarP(&strategyFlag, "strategy", "s", "", "选号策略: reset（默认，最快周重置优先）| reset-5h（最快5h重置）| most（最充裕）| weekly（每周余量拉平）")
-	cmd.Flags().BoolVar(&reload, "reload", true, "切换后自动通过 agyctl-bridge 热重载 Paseo 空闲会话")
-	cmd.Flags().BoolVar(&noReload, "no-reload", false, "仅切换配置，不通知 Paseo 重载会话")
+	cmd.Flags().BoolVar(&reload, "reload", true, "切换后同步 Paseo 全局模型列表并热重载空闲会话")
+	cmd.Flags().BoolVar(&noReload, "no-reload", false, "仅切换 agyctl 默认账号，不通知 Paseo")
 	cmd.Flags().StringVar(&agentID, "agent", "", "仅热重载指定的 Paseo agent ID")
 	cmd.Flags().BoolVar(&force, "force", false, "跳过高频切换确认与推荐确认")
 	return cmd

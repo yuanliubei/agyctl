@@ -8,10 +8,14 @@ import {
   type PaseoApiLike,
 } from "./server/bridge";
 
+import { accountMetadataKey, registerQuotaRecovery, sessionProfile } from "./server/quota-recovery";
+
 export default function contribute(server: PluginServerContext) {
   let hostPaseo: PaseoApiLike | null =
     ((server as unknown as { paseo?: PaseoApiLike }).paseo ?? null);
   const agentAccountMap = new Map<string, string>();
+
+  const stopQuotaRecovery = registerQuotaRecovery(server, agentAccountMap);
 
   let bridgeHandle: BridgeHandle | null = null;
   let closed = false;
@@ -39,14 +43,15 @@ export default function contribute(server: PluginServerContext) {
     if (!active) {
       return undefined;
     }
-    if (request.agentId) {
-      agentAccountMap.set(request.agentId, active.account_id);
+    const profile = await sessionProfile(active, request.metadata[accountMetadataKey]);
+    if (request.agentId && request.purpose === "interactive") {
+      agentAccountMap.set(request.agentId, profile.account_id);
     }
     return {
       ...request,
       env: {
         ...request.env,
-        ...buildSessionEnv(active, request.env),
+        ...buildSessionEnv(profile, request.env),
       },
     };
   });
@@ -59,6 +64,7 @@ export default function contribute(server: PluginServerContext) {
 
   return async () => {
     closed = true;
+    stopQuotaRecovery();
     stopOpenHook();
     stopCloseHook();
     if (bridgeHandle) {

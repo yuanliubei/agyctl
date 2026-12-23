@@ -12,6 +12,7 @@ export interface ActivePointer {
   alias: string;
   email?: string;
   plan?: string;
+  switched_at?: string;
   profile_home: string;
   profile_cli_dir: string;
 }
